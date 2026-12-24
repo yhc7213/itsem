@@ -4,6 +4,7 @@ import { Renderer, makePalette, THEME_RAMPS, LINE_COLORS } from './render.js';
 import { Sfx } from './audio.js';
 import * as Meta from './meta.js';
 import { Ads } from './ads.js';
+import { Pay } from './pay.js';
 import { Online } from './online.js';
 
 const $ = (s) => document.querySelector(s);
@@ -72,8 +73,11 @@ const PRAISE = { 5: '좋아요!', 6: '멋져요!', 7: '대단해요!' };
 const settings = Object.assign({ sound: true, haptic: true, theme: 'auto', name: '' }, store.get(K.settings, {}));
 settings.name = Meta.cleanName(settings.name);
 const wallet = Meta.loadWallet(store.get(K.wallet, null)); // beads, items and tile themes
-Ads.init();
+Ads.init({ sound: settings.sound });
+Pay.init();
 const sfx = new Sfx();
+Ads.hooks.before = () => { sfx.enabled = false; };
+Ads.hooks.after = () => { sfx.enabled = settings.sound; };
 const canvas = $('#board');
 const renderer = new Renderer(canvas, $('#chip'));
 const demo = new Renderer($('#demo-board'), null); // the board that plays by itself on the home screen
@@ -95,6 +99,9 @@ let armed = false;    // the hammer is waiting for a tile
 let paid = null;      // the hint that was paid for, kept up until the board changes: { path, key }
 let lastEarn = 0;     // beads paid for the game that just ended
 let doubled = false;
+let sinceBreak = 0;   // games finished since the last ad between games
+let leaving = false;  // a result is being left, perhaps through an ad
+let draw = null;      // the daily draw on the table: { prizes, picked }
 
 const yesterdayKey = () => { const d = new Date(); d.setDate(d.getDate() - 1); return Core.todayKey(d); };
 const rivalName = () => (state && state.rival && state.rival.name) || '친구';
@@ -172,6 +179,26 @@ function toast(text, ms = 2000) {
   toastTimer = setTimeout(() => el.classList.remove('on'), ms);
 }
 
+// A rewarded ad the player asked for. Says why when nothing was earned.
+async function watch(placement) {
+  if (await Ads.rewarded(placement)) return true;
+  toast(Ads.last === 'dismissed' ? '끝까지 봐야 보상을 받아요' : '지금은 볼 수 있는 광고가 없어요', 2200);
+  return false;
+}
+
+// Leaving a result. Every few games an ad comes first (Meta.breakDue decides), then `go` runs.
+async function leave(go) {
+  if (leaving) return;
+  leaving = true;
+  try {
+    if (Ads.ready && Meta.breakDue(wallet, { since: sinceBreak, at: Ads.lastAt }, Date.now())) {
+      sinceBreak = 0;
+      await Ads.between('next');
+    }
+  } finally { leaving = false; }
+  go();
+}
+
 function replay(el, cls) {
   el.classList.remove(cls);
   void el.offsetWidth;
@@ -230,6 +257,7 @@ function refreshHome() {
   const r = paintRank(best, $('#rank-name'), $('#rank-next'), $('#rank-fill'));
   $('#rank-pill-name').textContent = r.name;
   const today = Core.todayKey();
+  $('#btn-draw').classList.toggle('has', Meta.drawLeft(wallet, today).pick);
   const d = new Date();
   const daily = store.get(K.daily, {});
   if (loadSave('daily')) $('#daily-sub').textContent = '하던 판 이어하기';
@@ -604,27 +632,38 @@ function showPaid() {
 }
 
 // The lamp: shows the longest chain there is. Costs a hint, or beads when none are left.
-function payHint() {
-  if (locked || !state || state.over || armed || activePointer !== null) return;
+async function payHint() {
+  if (locked || !state || state.over || armed || activePointer !== null || Ads.busy) return;
   if (!Core.itemsAllowed(state)) { toast('오늘의 퍼즐과 도전은 힌트 없이 겨뤄요', 2400); return; }
   if (paidHere()) { showPaid(); toast(`${paid.path.length}칸짜리 길이 보이고 있어요`); return; }
-  if (wallet.inv.hint <= 0 && wallet.beads < Meta.PRICES.hint) {
+  // no hint and no beads for one: an ad pays for it when there is an ad network
+  const broke = wallet.inv.hint <= 0 && wallet.beads < Meta.PRICES.hint;
+  if (broke && !Ads.ready) {
     sfx.bad();
     toast(`구슬이 ${fmt(Meta.PRICES.hint - wallet.beads)}개 모자라요`);
     return;
   }
   const best = Core.searchPaths(state.board, state.target, { mode: 'longest', nodeCap: 160000 });
   if (!best) return;
-  const how = Meta.takeItem(wallet, 'hint');
-  if (!how) return;
-  saveWallet();
+  const key = posKey();
+  let how = 'ad';
+  if (broke) {
+    const game = state;
+    if (!(await watch('hint'))) return;
+    if (state !== game || state.over || posKey() !== key) return;
+  } else {
+    how = Meta.takeItem(wallet, 'hint');
+    if (!how) return;
+    saveWallet();
+  }
   setBag();
-  paid = { path: best, key: posKey() };
+  paid = { path: best, key };
   coach('');
   showPaid();
   sfx.swap();
   sfx.vibrate(14);
-  toast(how === 'bought' ? `구슬 ${Meta.PRICES.hint}개로 힌트를 봤어요 · ${best.length}칸` : `가장 긴 길은 ${best.length}칸이에요`, 2200);
+  const told = { bought: `구슬 ${Meta.PRICES.hint}개로 힌트를 봤어요 · ${best.length}칸`, ad: `광고로 힌트를 봤어요 · ${best.length}칸` };
+  toast(told[how] || `가장 긴 길은 ${best.length}칸이에요`, 2200);
 }
 
 function coach(html) {
@@ -1011,6 +1050,7 @@ function finish() {
   wallet.games += 1;
   wallet.beads += beads;
   saveWallet();
+  sinceBreak += 1;
   lastEarn = beads;
   doubled = false;
   postScore();
@@ -1228,11 +1268,93 @@ function paintShop() {
     el.addEventListener('click', () => { sfx.unlock(); pickLine(t); });
     lines.appendChild(el);
   }
+  const pay = $('#shop-pay');
+  pay.hidden = !Pay.ready;
+  $('#shop-pay-head').hidden = !Pay.ready;
+  pay.innerHTML = '';
+  for (const p of Pay.ready ? Meta.PRODUCTS : []) {
+    const owned = p.once && wallet.owned.includes(p.id);
+    const el = document.createElement('button');
+    el.className = 'item-row';
+    const n = Meta.PRODUCTS.filter((x) => !x.once).indexOf(p) + 1;
+    const pic = p.once
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="3" /><path d="M5 19L19 5" /></svg>'
+      : `<span class="stack">${'<i class="bead"></i>'.repeat(n + 1)}</span>`;
+    el.innerHTML = `<span class="pay-ic">${pic}</span><span class="item-text"><b></b><span></span></span><span class="item-act"></span>`;
+    el.querySelector('b').textContent = p.name;
+    el.querySelector('.item-text span').textContent = p.desc;
+    const act = el.querySelector('.item-act');
+    if (owned) { act.textContent = '가지고 있어요'; act.classList.add('plain'); }
+    else { act.textContent = Pay.price(p.id) || `${fmt(p.won)}원`; act.classList.add('cash'); }
+    el.addEventListener('click', () => { sfx.unlock(); sfx.tap(); if (!owned) buy(p); });
+    pay.appendChild(el);
+  }
   const ad = $('#shop-ad');
   const left = Meta.adLeft(wallet, Core.todayKey());
   ad.hidden = !Ads.ready;
   ad.classList.toggle('poor', left <= 0);
   ad.textContent = left > 0 ? `광고 보고 구슬 ${Meta.AD.beads}개 받기 · 오늘 ${left}번 남음` : '오늘 광고 보상을 다 받았어요';
+}
+
+// A real-money product. The store takes the money; the wallet is paid only for a finished purchase.
+async function buy(p) {
+  const res = await Pay.buy(p.id);
+  if (!res) return;
+  if (!Meta.grant(wallet, p.id, res.order)) return;
+  saveWallet();
+  paintShop();
+  sfx.coin(6);
+  paintBeads(true);
+  toast(p.once ? `${p.name}를 샀어요 · 구슬 ${fmt(p.beads)}개도 받았어요` : `구슬 ${fmt(p.beads)}개를 받았어요`, 2600);
+}
+
+// ---------- the daily draw ----------
+
+function prizeHtml(p) {
+  if (p.item) return `${ICONS[p.item]}<em>${Meta.ITEMS[p.item].name}</em>`;
+  return `<i class="bead"></i><b>${fmt(p.beads)}</b>`;
+}
+const prizeText = (p) => (p.item ? `${Meta.ITEMS[p.item].name} 아이템 1개` : `구슬 ${fmt(p.beads)}개`);
+
+function paintDraw() {
+  const left = Meta.drawLeft(wallet, Core.todayKey());
+  const shown = !!draw && draw.picked >= 0;
+  const mode = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  const look = THEME_RAMPS[wallet.theme][mode]; // the tiles lie face down in the player's own tile colours
+  [...$('#draw-tiles').children].forEach((el, i) => {
+    const back = el.querySelector('.back');
+    back.style.background = look.ramp[i + 2];
+    back.style.color = look.rampText[i + 2];
+    el.classList.toggle('up', shown);
+    el.classList.toggle('mine', shown && draw.picked === i);
+    if (shown) el.querySelector('.face').innerHTML = prizeHtml(draw.prizes[i]);
+  });
+  $('#draw-tiles').classList.toggle('off', !shown && !left.pick);
+  $('#draw-sub').textContent = shown ? `${prizeText(draw.prizes[draw.picked])}를 받았어요.`
+    : left.pick ? '타일 하나를 골라 뒤집으세요.'
+      : '오늘 뽑기는 다 했어요. 내일 다시 엎어 둘게요.';
+  const ad = $('#draw-ad');
+  ad.hidden = !Ads.ready || left.pick || left.ad <= 0;
+  ad.textContent = `광고 보고 한 번 더 · 오늘 ${left.ad}번 남음`;
+  $('#btn-draw').classList.toggle('has', left.pick);
+}
+
+function openDraw() {
+  if (!draw || draw.picked >= 0) draw = Meta.drawLeft(wallet, Core.todayKey()).pick ? { prizes: Meta.rollDraw(), picked: -1 } : null;
+  paintDraw();
+  openSheet('#sheet-draw');
+}
+
+function pickDraw(i) {
+  if (!draw || draw.picked >= 0) return;
+  const got = Meta.claimDraw(wallet, Core.todayKey(), draw.prizes[i]);
+  if (!got) { paintDraw(); return; }
+  draw.picked = i;
+  saveWallet();
+  paintDraw();
+  sfx.coin(got.item ? 3 : 5);
+  sfx.vibrate([14, 30, 20]);
+  setTimeout(() => paintBeads(true), 400);
 }
 
 // ---------- online ranking ----------
@@ -1356,6 +1478,7 @@ function maybeAttend() {
     el.innerHTML = `<span>${i + 1}일</span><i class="bead"></i><b>${r.beads}</b><em>${r.item ? Meta.ITEMS[r.item].name : ''}</em>`;
     track.appendChild(el);
   });
+  $('#attend-x2').hidden = !Ads.ready;
   $('#attend-sub').textContent = a.day > 1 ? `${a.day}일째 이어서 왔어요. 하루도 빠지지 않으면 보상이 커져요.` : '하루도 빠지지 않으면 보상이 점점 커져요.';
   openSheet('#sheet-attend');
 }
@@ -1439,7 +1562,7 @@ tap('#shop-close', closeSheet);
 tap('#shop-ad', async () => {
   const today = Core.todayKey();
   if (Meta.adLeft(wallet, today) <= 0) { toast('내일 다시 받을 수 있어요'); return; }
-  if (!(await Ads.rewarded('beads'))) return;
+  if (!(await watch('beads'))) return;
   const got = Meta.claimAd(wallet, today);
   saveWallet();
   paintShop();
@@ -1460,12 +1583,12 @@ tap('#cont-buy', () => {
 });
 tap('#cont-ad', async () => {
   if (!Core.canContinue(state)) return;
-  if (await Ads.rewarded('continue')) resume();
+  if (await watch('continue')) resume();
 });
 tap('#cont-no', () => { if (Core.canContinue(state)) { closeSheet(); finish(); } });
 tap('#over-double', async () => {
   if (doubled || lastEarn <= 0) return;
-  if (!(await Ads.rewarded('double'))) return;
+  if (!(await watch('double'))) return;
   if (doubled) return;
   doubled = true;
   wallet.beads += lastEarn;
@@ -1475,15 +1598,33 @@ tap('#over-double', async () => {
   sfx.coin(6);
   replay($('#over-beads').parentElement, 'bump');
 });
-tap('#attend-claim', () => {
-  const got = Meta.claimAttendance(wallet, Core.todayKey(), yesterdayKey());
+function claimAttend(double) {
+  const got = Meta.claimAttendance(wallet, Core.todayKey(), yesterdayKey(), double);
   closeSheet();
   if (!got) return;
   saveWallet();
   paintBeads(true);
-  sfx.coin(5);
+  sfx.coin(double ? 7 : 5);
   const item = got.reward.item ? ` · ${Meta.ITEMS[got.reward.item].name} 아이템 1개` : '';
-  toast(`구슬 ${got.reward.beads}개${item}를 받았어요`, 2600);
+  toast(`구슬 ${got.beads}개${item}를 받았어요`, 2600);
+}
+tap('#attend-claim', () => claimAttend(false));
+tap('#attend-x2', async () => { if (await watch('attend')) claimAttend(true); });
+tap('#btn-draw', openDraw);
+tap('#draw-close', closeSheet);
+tap('#draw-ad', async () => {
+  const today = Core.todayKey();
+  const left = Meta.drawLeft(wallet, today);
+  if (left.pick || left.ad <= 0) return;
+  if (!(await watch('draw'))) return;
+  if (!Meta.openDraw(wallet, today)) return;
+  saveWallet();
+  draw = null;
+  paintDraw(); // the tiles turn face down again before the new ones are dealt
+  setTimeout(() => { draw = { prizes: Meta.rollDraw(), picked: -1 }; paintDraw(); }, 60);
+});
+[...$('#draw-tiles').children].forEach((el, i) => {
+  el.addEventListener('click', () => { sfx.unlock(); pickDraw(i); });
 });
 tap('#duel-go', () => {
   if (!duel) { closeSheet(); return; }
@@ -1532,13 +1673,13 @@ tap('#menu-restart', () => {
   resetConfirm();
   startGame(state.mode, state.stage || 0);
 });
-tap('#over-again', () => {
+tap('#over-again', () => leave(() => {
   if (state.mode === 'stage') startGame('stage', state.won ? state.stage + 1 : state.stage);
   else startGame(state.mode);
-});
-tap('#over-home', goHome);
-tap('#over-share', () => { if (state.mode === 'stage') startGame('stage', state.stage); else share(); });
-tap('#set-sound', () => { settings.sound = !settings.sound; saveSettings(); sfx.tap(); });
+}));
+tap('#over-home', () => leave(goHome));
+tap('#over-share', () => { if (state.mode === 'stage') leave(() => startGame('stage', state.stage)); else share(); });
+tap('#set-sound', () => { settings.sound = !settings.sound; saveSettings(); Ads.sound(settings.sound); sfx.tap(); });
 tap('#set-haptic', () => { settings.haptic = !settings.haptic; saveSettings(); sfx.vibrate(20); });
 for (const b of $('#set-theme').children) {
   b.addEventListener('click', () => { settings.theme = b.dataset.v; saveSettings(); });
@@ -1571,6 +1712,7 @@ refreshHome();
 runDemo();
 
 Online.flush(settings.name); // scores that could not be sent last time
+Pay.owned().then((ids) => { if (Meta.restore(wallet, ids)) saveWallet(); }); // bought on another device
 
 const incoming = readChallenge();
 if (incoming) offerDuel(incoming); else maybeAttend();

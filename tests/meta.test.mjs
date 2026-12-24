@@ -357,3 +357,108 @@ test('line colours are bought once and only owned ones can be used', () => {
   assert.deepEqual(back.lines, ['ink', 'sky']);
   assert.equal(Meta.loadWallet({ lines: ['ink'], line: 'mint' }).line, 'ink');
 });
+
+test('an attendance reward doubled by an ad pays the beads twice and the item once', () => {
+  const w = Meta.newWallet();
+  w.beads = 0;
+  const hints = w.inv.hint;
+  Meta.claimAttendance(w, '2026-05-01', '2026-04-30');
+  const got = Meta.claimAttendance(w, '2026-05-02', '2026-05-01', true);
+  assert.equal(got.day, 2);
+  assert.equal(got.beads, Meta.ATTEND[1].beads * 2);
+  assert.equal(w.beads, Meta.ATTEND[0].beads + Meta.ATTEND[1].beads * 2);
+  assert.equal(w.inv.hint, hints + 1, 'day two hands out one hint, not two');
+  assert.equal(Meta.claimAttendance(w, '2026-05-02', '2026-05-01', true), null, 'still once a day');
+});
+
+test('the daily draw gives one free pick a day and ads open two more', () => {
+  const w = Meta.newWallet();
+  w.beads = 0;
+  const day = '2026-05-01';
+  assert.deepEqual(Meta.drawLeft(w, day), { free: 1, ad: 2, open: false, pick: true });
+  assert.deepEqual(Meta.claimDraw(w, day, { beads: 50 }), { beads: 50 });
+  assert.equal(w.beads, 50);
+  assert.equal(Meta.drawLeft(w, day).pick, false);
+  assert.equal(Meta.claimDraw(w, day, { beads: 150 }), null, 'no second free pick');
+  assert.equal(w.beads, 50);
+
+  assert.equal(Meta.openDraw(w, day), true);
+  assert.equal(Meta.openDraw(w, day), false, 'one open pick at a time');
+  const kept = Meta.loadWallet(JSON.parse(JSON.stringify(w)));
+  assert.equal(Meta.drawLeft(kept, day).pick, true, 'an opened pick survives a reload');
+  const hammers = w.inv.hammer;
+  assert.deepEqual(Meta.claimDraw(w, day, { item: 'hammer' }), { item: 'hammer' });
+  assert.equal(w.inv.hammer, hammers + 1);
+  assert.equal(Meta.openDraw(w, day), true);
+  Meta.claimDraw(w, day, { beads: 20 });
+  assert.equal(Meta.openDraw(w, day), false, 'two ad picks a day');
+  assert.deepEqual(Meta.drawLeft(w, day), { free: 0, ad: 0, open: false, pick: false });
+
+  assert.deepEqual(Meta.drawLeft(w, '2026-05-02'), { free: 1, ad: 2, open: false, pick: true }, 'a new day starts over');
+  assert.equal(Meta.claimDraw(w, '2026-05-02', { beads: 9999 }), null, 'a prize that is not on the table is refused');
+  assert.equal(Meta.drawLeft(w, '2026-05-02').pick, true);
+});
+
+test('a draw deals three different prizes from the table', () => {
+  let seed = 7;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const key = (p) => (p.item ? `i:${p.item}` : `b:${p.beads}`);
+  const table = new Set(Meta.DRAW_TABLE.map(key));
+  const seen = new Set();
+  for (let i = 0; i < 400; i++) {
+    const three = Meta.rollDraw(rand).map(key);
+    assert.equal(new Set(three).size, 3);
+    for (const k of three) { assert.ok(table.has(k)); seen.add(k); }
+  }
+  assert.equal(seen.size, table.size, 'every prize turns up');
+  assert.equal(Meta.rollDraw(() => 0.999999).length, 3, 'the top of the range is handled');
+});
+
+test('ads between games wait for a few games and keep their distance', () => {
+  const w = Meta.newWallet();
+  const { firstGames, every, gapMs } = Meta.BREAK;
+  const now = 10 * gapMs;
+  w.games = firstGames;
+  assert.equal(Meta.breakDue(w, { since: every, at: 0 }, now), false, 'not in the first games');
+  w.games = firstGames + 1;
+  assert.equal(Meta.breakDue(w, { since: every, at: 0 }, now), true);
+  assert.equal(Meta.breakDue(w, { since: every - 1, at: 0 }, now), false, 'not every game');
+  assert.equal(Meta.breakDue(w, { since: every, at: now - gapMs + 1 }, now), false, 'not right after another ad');
+  Meta.grant(w, 'noads', 'order-1');
+  assert.equal(Meta.breakDue(w, { since: 99, at: 0 }, now), false, 'never once ads are bought off');
+});
+
+test('a purchase pays once, and a kept product comes back without paying again', () => {
+  const w = Meta.newWallet();
+  w.beads = 0;
+  const pack = Meta.PRODUCTS.find((p) => p.id === 'beads2');
+  assert.equal(Meta.grant(w, 'beads2', 'A1'), pack);
+  assert.equal(w.beads, pack.beads);
+  assert.equal(Meta.grant(w, 'beads2', 'A1'), null, 'the same order never pays twice');
+  assert.equal(Meta.grant(w, 'beads2', ''), null, 'an order id is required');
+  assert.equal(Meta.grant(w, 'nothing', 'A2'), null);
+  assert.equal(w.beads, pack.beads);
+  assert.equal(Meta.grant(w, 'beads2', 'A3'), pack, 'a pack can be bought again');
+
+  assert.equal(Meta.noAds(w), false);
+  const before = w.beads;
+  assert.ok(Meta.grant(w, 'noads', 'B1'));
+  assert.equal(Meta.noAds(w), true);
+  assert.equal(w.beads, before + Meta.PRODUCTS.find((p) => p.id === 'noads').beads);
+  assert.equal(Meta.grant(w, 'noads', 'B2'), null, 'bought once');
+
+  const back = Meta.loadWallet(JSON.parse(JSON.stringify(w)));
+  assert.equal(Meta.noAds(back), true);
+  assert.equal(Meta.grant(back, 'beads2', 'A3'), null, 'paid orders are remembered across a reload');
+
+  const fresh = Meta.newWallet();
+  assert.equal(Meta.restore(fresh, ['noads', 'beads1', 'x']), 1, 'only kept products are restored');
+  assert.equal(Meta.noAds(fresh), true);
+  assert.equal(fresh.beads, Meta.newWallet().beads, 'restoring pays nothing');
+  assert.equal(Meta.restore(fresh, ['noads']), 0);
+
+  const junk = Meta.loadWallet({ owned: ['noads', 'beads1', 5], orders: [1, 'ok'], drawFree: 99, drawAd: -3, drawOpen: 'yes' });
+  assert.deepEqual(junk.owned, ['noads']);
+  assert.deepEqual(junk.orders, ['ok']);
+  assert.deepEqual([junk.drawFree, junk.drawAd, junk.drawOpen], [1, 0, false]);
+});

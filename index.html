@@ -24,6 +24,7 @@
     <div class="home-top">
       <div class="rank-pill" id="rank-pill"><i></i><span id="rank-pill-name">실마리</span></div>
       <div class="home-right">
+        <button class="bead-pill draw-pill" id="btn-draw" aria-label="오늘의 뽑기"><i class="tile-ic"></i><span>뽑기</span></button>
         <button class="bead-pill" id="btn-shop" aria-label="상점 열기"><i class="bead"></i><b data-beads>0</b><span>상점</span></button>
         <button class="icon-btn" id="home-settings" aria-label="설정">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2.2" /><circle cx="8" cy="17" r="2.2" /></svg>
@@ -169,6 +170,7 @@
         </div>
       </div>
     </div>
+    <a class="link-btn privacy" href="privacy.html" target="_blank" rel="noopener">개인정보 처리 안내</a>
     <button class="btn quiet" id="menu-close">닫기</button>
   </div>
 
@@ -278,13 +280,15 @@
       <span class="beads"><i class="bead"></i><b data-beads>0</b></span>
     </div>
     <button class="btn soft ad" id="shop-ad" hidden>광고 보고 구슬 50개 받기</button>
+    <h3 class="sub" id="shop-pay-head" hidden>구슬 채우기</h3>
+    <div class="list" id="shop-pay" hidden></div>
     <h3 class="sub">아이템</h3>
     <div class="list" id="shop-items"></div>
     <h3 class="sub">타일 색</h3>
     <div class="list" id="shop-themes"></div>
     <h3 class="sub">잇는 선 색</h3>
     <div class="list" id="shop-lines"></div>
-    <p class="note">구슬은 판을 끝낼 때마다 점수 200점에 1개, 미션 하나에 3개씩 받습니다. 출석, 등급 상승, 오늘의 퍼즐 첫 도전, 도전장 승리로도 받습니다.</p>
+    <p class="note">구슬은 판을 끝낼 때마다 점수 200점에 1개, 미션 하나에 3개씩 받습니다. 출석, 오늘의 뽑기, 등급 상승, 오늘의 퍼즐 첫 도전, 도전장 승리로도 받습니다.</p>
     <button class="btn quiet" id="shop-close">닫기</button>
   </div>
 
@@ -294,7 +298,26 @@
     <h2 id="attend-title">출석 보상</h2>
     <p class="note" id="attend-sub">하루도 빠지지 않으면 보상이 점점 커져요</p>
     <div class="attend" id="attend-track"></div>
-    <button class="btn primary" id="attend-claim">받기</button>
+    <div class="sheet-actions">
+      <button class="btn primary" id="attend-claim">받기</button>
+      <button class="btn soft ad" id="attend-x2" hidden>광고 보고 구슬 2배로 받기</button>
+    </div>
+  </div>
+
+  <!-- 오늘의 뽑기 -->
+  <div class="sheet" id="sheet-draw" role="dialog" aria-modal="true" aria-labelledby="draw-title">
+    <div class="grab"></div>
+    <h2 id="draw-title">오늘의 뽑기</h2>
+    <p class="note" id="draw-sub">타일 하나를 골라 뒤집으세요.</p>
+    <div class="draw" id="draw-tiles">
+      <button class="draw-tile" aria-label="첫째 타일"><span class="back">?</span><span class="face"></span></button>
+      <button class="draw-tile" aria-label="둘째 타일"><span class="back">?</span><span class="face"></span></button>
+      <button class="draw-tile" aria-label="셋째 타일"><span class="back">?</span><span class="face"></span></button>
+    </div>
+    <div class="sheet-actions">
+      <button class="btn soft ad" id="draw-ad" hidden>광고 보고 한 번 더</button>
+      <button class="btn quiet" id="draw-close">닫기</button>
+    </div>
   </div>
 
   <!-- 도전장 -->
@@ -326,6 +349,7 @@
       <li><b>막힌 판</b><span>지금 목표를 만들 길이 하나도 없으면 판이 저절로 섞입니다. 턴은 줄지 않습니다. 길이 한두 개뿐일 때는 잠시 기다리면 그중 하나를 알려 줍니다.</span></li>
       <li><b>힌트</b><span>화면 오른쪽 위 전구를 누르면 지금 가장 길게 이을 수 있는 길을 보여 줍니다. 힌트가 없으면 구슬 15개로 바로 봅니다. 스테이지와 끝없이에서 씁니다.</span></li>
       <li><b>구슬과 아이템</b><span>판을 끝내면 구슬을 받습니다. 구슬로 힌트, 섞기, 망치, 턴 +3, 바꾸기 +1 아이템과 타일 색, 잇는 선 색을 살 수 있습니다. 아이템은 스테이지와 끝없이에서 쓰고, 화면 오른쪽 위 가방에 있습니다.</span></li>
+      <li><b>오늘의 뽑기</b><span>홈 화면의 뽑기에서 하루에 한 번, 엎어 둔 타일 셋 가운데 하나를 뒤집어 구슬이나 아이템을 받습니다.</span></li>
       <li><b>도전장</b><span>아이템 없이 끝낸 판은 결과 화면에서 도전장으로 보낼 수 있습니다. 받은 사람은 같은 판에서 시작해 점수를 겨룹니다.</span></li>
       <li id="how-lb" hidden><b>순위</b><span>오늘의 퍼즐 점수, 아이템 없이 끝낸 끝없이 최고 점수, 스테이지에서 모은 별로 다른 사람들과 순위를 겨룹니다. 홈 화면의 순위에서 봅니다.</span></li>
     </ol>
@@ -334,13 +358,14 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <!-- 광고 연결 전, 보상 흐름을 시험할 때만 뜨는 자리 표시 (?ads=test) -->
-  <div class="ad-test" id="ad-test" role="dialog" aria-modal="true" aria-label="광고 자리 시험">
+  <!-- 광고·결제 연결 전, 흐름을 시험할 때만 뜨는 자리 표시 (?ads=test, ?pay=test) -->
+  <div class="ad-test" id="ad-test" role="dialog" aria-modal="true" aria-label="시험용 화면">
     <div class="ad-test-card">
       <span class="ad-test-tag">시험용</span>
-      <b>광고가 나올 자리</b>
-      <p>아직 광고가 연결되지 않았어요. 실제 광고가 아닙니다.</p>
+      <b id="ad-test-title">광고가 나올 자리</b>
+      <p id="ad-test-text">아직 광고가 연결되지 않았어요. 실제 광고가 아닙니다.</p>
       <span id="ad-test-count"></span>
+      <button class="btn primary" id="ad-test-ok" hidden>확인</button>
       <button class="btn soft" id="ad-test-close">건너뛰기</button>
     </div>
   </div>

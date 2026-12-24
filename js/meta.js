@@ -57,6 +57,13 @@ export function newWallet() {
     run: 0,      // position on the seven-day track
     adDay: null,
     adN: 0,
+    x2Day: null,   // the day the attendance reward was doubled with an ad
+    drawDay: null, // the daily draw: the day these counts belong to
+    drawFree: 0,   // free picks taken that day
+    drawAd: 0,     // extra picks opened with an ad that day
+    drawOpen: false, // an extra pick that was opened and not taken yet
+    owned: [],     // paid products that are bought once and kept
+    orders: [],    // purchases already paid out, so none pays twice
     games: 0,    // finished games, any mode
     duels: [],   // challenge codes already won, so the bonus pays once each
     stage: 1,    // the furthest stage that is open
@@ -82,6 +89,13 @@ export function loadWallet(raw) {
   w.run = Math.min(ATTEND.length, whole(raw.run));
   w.adDay = typeof raw.adDay === 'string' ? raw.adDay : null;
   w.adN = whole(raw.adN);
+  w.x2Day = typeof raw.x2Day === 'string' ? raw.x2Day : null;
+  w.drawDay = typeof raw.drawDay === 'string' ? raw.drawDay : null;
+  w.drawFree = Math.min(DRAW.free, whole(raw.drawFree));
+  w.drawAd = Math.min(DRAW.adPerDay, whole(raw.drawAd));
+  w.drawOpen = raw.drawOpen === true;
+  if (Array.isArray(raw.owned)) w.owned = PRODUCTS.filter((p) => p.once && raw.owned.includes(p.id)).map((p) => p.id);
+  if (Array.isArray(raw.orders)) w.orders = raw.orders.filter((x) => typeof x === 'string').slice(-ORDER_KEEP);
   w.games = whole(raw.games);
   if (Array.isArray(raw.duels)) w.duels = raw.duels.filter((x) => typeof x === 'string').slice(-30);
   w.stage = Math.max(1, whole(raw.stage));
@@ -132,15 +146,18 @@ export function attendance(wallet, today, yesterday) {
   return { due: true, day };
 }
 
-export function claimAttendance(wallet, today, yesterday) {
+// `double` is the reward for watching an ad first: the beads pay twice, the item once.
+export function claimAttendance(wallet, today, yesterday, double = false) {
   const a = attendance(wallet, today, yesterday);
   if (!a.due) return null;
   const reward = ATTEND[a.day - 1];
+  const beads = reward.beads * (double ? 2 : 1);
   wallet.day = today;
   wallet.run = a.day;
-  wallet.beads += reward.beads;
+  wallet.beads += beads;
+  if (double) wallet.x2Day = today;
   if (reward.item) wallet.inv[reward.item] += 1;
-  return { day: a.day, reward };
+  return { day: a.day, reward, beads };
 }
 
 // ---------- spending ----------
@@ -202,6 +219,117 @@ export function claimAd(wallet, today) {
   wallet.adN += 1;
   wallet.beads += AD.beads;
   return AD.beads;
+}
+
+// ---------- the daily draw ----------
+// Three tiles lie face down and the player turns one over. One pick a day is free; an ad opens another.
+
+export const DRAW = { free: 1, adPerDay: 2 };
+export const DRAW_TABLE = [
+  { beads: 20, w: 30 },
+  { beads: 30, w: 25 },
+  { beads: 50, w: 18 },
+  { beads: 80, w: 8 },
+  { beads: 150, w: 3 },
+  { item: 'hint', w: 8 },
+  { item: 'shuffle', w: 4 },
+  { item: 'swap', w: 3 },
+  { item: 'hammer', w: 1 },
+];
+
+function drawToday(wallet, today) {
+  if (wallet.drawDay === today) return;
+  wallet.drawDay = today;
+  wallet.drawFree = 0;
+  wallet.drawAd = 0;
+}
+
+export function drawLeft(wallet, today) {
+  const same = wallet.drawDay === today;
+  const free = same ? Math.max(0, DRAW.free - wallet.drawFree) : DRAW.free;
+  const ad = same ? Math.max(0, DRAW.adPerDay - wallet.drawAd) : DRAW.adPerDay;
+  return { free, ad, open: wallet.drawOpen, pick: wallet.drawOpen || free > 0 };
+}
+
+// Three different prizes, picked by weight. `rand` returns a number in [0, 1).
+export function rollDraw(rand = Math.random) {
+  const pool = DRAW_TABLE.map((p) => ({ ...p }));
+  const out = [];
+  while (out.length < 3) {
+    let at = rand() * pool.reduce((sum, p) => sum + p.w, 0);
+    let i = 0;
+    while (i < pool.length - 1 && at >= pool[i].w) { at -= pool[i].w; i += 1; }
+    const [p] = pool.splice(i, 1);
+    out.push(p.item ? { item: p.item } : { beads: p.beads });
+  }
+  return out;
+}
+
+// An ad was watched to the end: one more pick is waiting, and it keeps until it is taken.
+export function openDraw(wallet, today) {
+  drawToday(wallet, today);
+  if (wallet.drawOpen || wallet.drawAd >= DRAW.adPerDay) return false;
+  wallet.drawAd += 1;
+  wallet.drawOpen = true;
+  return true;
+}
+
+export function claimDraw(wallet, today, prize) {
+  drawToday(wallet, today);
+  const known = prize && DRAW_TABLE.some((p) => (p.item ? p.item === prize.item : p.beads === prize.beads));
+  if (!known) return null;
+  if (wallet.drawOpen) wallet.drawOpen = false;
+  else if (wallet.drawFree < DRAW.free) wallet.drawFree += 1;
+  else return null;
+  if (prize.item) wallet.inv[prize.item] += 1; else wallet.beads += prize.beads;
+  return prize;
+}
+
+// ---------- ads between games ----------
+// A full-screen ad may come up when the player leaves a result, but never early in a first visit,
+// never twice close together and never right after an ad the player chose to watch.
+
+export const BREAK = { firstGames: 3, every: 3, gapMs: 150000 };
+
+// `since` counts games finished since the last one, `at` is when any ad last ended.
+export function breakDue(wallet, { since, at }, now) {
+  if (noAds(wallet)) return false;
+  return wallet.games > BREAK.firstGames && since >= BREAK.every && now - at >= BREAK.gapMs;
+}
+
+// ---------- paid products ----------
+// What real money buys. `won` is the planned price; a store may show its own.
+
+export const PRODUCTS = [
+  { id: 'noads', name: '광고 없애기', desc: '판 사이 광고가 나오지 않아요 · 구슬 300개도 드려요', beads: 300, won: 3300, once: true },
+  { id: 'beads1', name: '구슬 한 줌', desc: '구슬 500개', beads: 500, won: 1100 },
+  { id: 'beads2', name: '구슬 한 주머니', desc: '구슬 1,800개 · 한 줌보다 20% 더', beads: 1800, won: 3300 },
+  { id: 'beads3', name: '구슬 한 상자', desc: '구슬 5,000개 · 한 줌보다 43% 더', beads: 5000, won: 7700 },
+];
+const ORDER_KEEP = 60;
+
+export const noAds = (wallet) => wallet.owned.includes('noads');
+
+// Pays out a finished purchase. `order` is the store's id for it, so the same purchase never pays twice.
+export function grant(wallet, id, order) {
+  const p = PRODUCTS.find((x) => x.id === id);
+  if (!p || typeof order !== 'string' || !order || wallet.orders.includes(order)) return null;
+  if (p.once && wallet.owned.includes(id)) return null;
+  wallet.orders = [...wallet.orders, order].slice(-ORDER_KEEP);
+  if (p.once) wallet.owned = [...wallet.owned, id];
+  wallet.beads += p.beads;
+  return p;
+}
+
+// What the store says this account already owns (a new phone, a cleared browser). Nothing is paid out again.
+export function restore(wallet, ids) {
+  let n = 0;
+  for (const p of PRODUCTS) {
+    if (!p.once || !Array.isArray(ids) || !ids.includes(p.id) || wallet.owned.includes(p.id)) continue;
+    wallet.owned = [...wallet.owned, p.id];
+    n += 1;
+  }
+  return n;
 }
 
 // ---------- challenge links ----------

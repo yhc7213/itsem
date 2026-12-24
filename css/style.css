@@ -1182,3 +1182,75 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .over-lb[hidden] { display: none; }
 .over-lb::after { content: '›'; font-size: 16px; line-height: 1; color: var(--ink3); }
 .over-lb:active { transform: scale(0.96); }
+
+/* ---------- daily draw, paid products ---------- */
+
+.draw-pill { position: relative; gap: 6px; padding: 0 12px 0 9px; }
+.draw-pill span { padding-left: 0; border-left: 0; color: var(--ink); }
+.tile-ic {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  background: var(--t3);
+  color: #fff;
+  font-family: var(--num);
+  font-size: 11px;
+  font-weight: 800;
+  font-style: normal;
+}
+.tile-ic::before { content: "?"; }
+.draw-pill.has::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg);
+}
+
+.draw { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 4px 0 18px; perspective: 800px; }
+.draw-tile {
+  position: relative;
+  aspect-ratio: 1 / 1.1;
+  border-radius: 20px;
+  transform-style: preserve-3d;
+  transition: transform 0.5s cubic-bezier(0.3, 1.25, 0.5, 1), opacity 0.3s;
+}
+.draw-tile > span {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 20px;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+.draw-tile .back { font-family: var(--num); font-size: 34px; font-weight: 800; box-shadow: inset 0 -5px 0 rgba(0, 0, 0, 0.12); }
+.draw-tile .face { transform: rotateY(180deg); background: var(--soft); }
+.draw-tile.up { transform: rotateY(180deg); }
+.draw-tile.mine .face { background: var(--surface); box-shadow: inset 0 0 0 3px var(--accent); }
+/* fading the tile itself would flatten it and show the back through, so the faces fade instead */
+.draw-tile.up:not(.mine) .face > * { opacity: 0.45; }
+.draw.off .draw-tile:not(.up) .back { opacity: 0.3; }
+.draw:not(.off) .draw-tile:not(.up):active { transform: scale(0.95); }
+.draw-tile .face .bead { width: 22px; height: 22px; }
+.draw-tile .face svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.draw-tile .face b { font-family: var(--num); font-size: 21px; font-weight: 800; line-height: 1; }
+.draw-tile .face em { font-style: normal; font-size: 12px; font-weight: 600; color: var(--ink2); }
+
+.pay-ic { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 14px; background: var(--surface); }
+.pay-ic .stack { display: grid; grid-template-columns: repeat(2, 12px); gap: 2px; place-content: center; }
+.pay-ic .stack .bead { width: 12px; height: 12px; }
+.pay-ic svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.item-act.cash { background: var(--accent); color: var(--accent-ink); }
+
+.link-btn.privacy { display: block; width: max-content; margin: 2px auto 4px; font-size: 13px; }
+.ad-test-card .btn { width: 100%; }
