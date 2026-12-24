@@ -116,7 +116,7 @@ test('a game saved before items existed gains the item fields', () => {
   delete s.used;
   delete s.cont;
   const m = Core.migrate(JSON.parse(JSON.stringify(s)));
-  assert.deepEqual(m.used, { hammer: 0, shuffle: 0, turns: 0 });
+  assert.deepEqual(m.used, { hammer: 0, shuffle: 0, turns: 0, swap: 0 });
   assert.equal(m.cont, 0);
   assert.ok(Core.useShuffle(m));
 });
@@ -132,7 +132,7 @@ test('a damaged wallet loads as a sane one', () => {
   assert.deepEqual(Meta.loadWallet(null), Meta.newWallet());
   const w = Meta.loadWallet({ beads: -5, inv: { hammer: 'x', shuffle: 2.9 }, themes: ['sea', 'nope'], theme: 'forest', run: 99, duels: [1, 'a'] });
   assert.equal(w.beads, 0);
-  assert.deepEqual(w.inv, { hammer: 0, shuffle: 2, turns: 0 });
+  assert.deepEqual(w.inv, { hammer: 0, shuffle: 2, turns: 1, swap: 1, hint: 3 }, 'items it never held keep the starting amount');
   assert.deepEqual(w.themes, ['default', 'sea']);
   assert.equal(w.theme, 'default', 'a theme that is not owned cannot be active');
   assert.equal(w.run, Meta.ATTEND.length);
@@ -321,4 +321,39 @@ test('endless, daily and challenge games are untouched by the stage rules', () =
     assert.equal(res.won, false);
   }
   assert.equal(s.missions.length, 3);
+});
+
+test('hints and swap refills are bought and held like the other items', () => {
+  const w = Meta.newWallet();
+  assert.equal(w.inv.hint, 3);
+  assert.equal(Meta.takeItem(w, 'hint'), 'inv');
+  w.inv.hint = 0;
+  w.beads = Meta.PRICES.hint;
+  assert.equal(Meta.takeItem(w, 'hint'), 'bought');
+  assert.equal(w.beads, 0);
+  assert.equal(Meta.takeItem(w, 'hint'), null);
+  w.beads = Meta.PRICES.swap;
+  assert.ok(Meta.buyItem(w, 'swap'));
+  assert.equal(w.inv.swap, 2);
+  for (const kind of Meta.SHOP) assert.ok(Meta.ITEMS[kind] && Meta.PRICES[kind] > 0, kind);
+  for (const kind of Core.ITEM_KINDS) assert.ok(Meta.SHOP.includes(kind), kind);
+  // a wallet from before these items existed gets the starting amount
+  const old = Meta.loadWallet({ beads: 40, inv: { hammer: 2, shuffle: 0, turns: 1 } });
+  assert.deepEqual(old.inv, { hammer: 2, shuffle: 0, turns: 1, swap: 1, hint: 3 });
+});
+
+test('line colours are bought once and only owned ones can be used', () => {
+  const w = Meta.newWallet();
+  w.beads = 350;
+  assert.ok(!Meta.setLine(w, 'sky'));
+  assert.ok(Meta.buyLine(w, 'sky'));
+  assert.equal(w.beads, 50);
+  assert.ok(!Meta.buyLine(w, 'sky'), 'already owned');
+  assert.ok(!Meta.buyLine(w, 'grape'), 'not enough beads');
+  assert.ok(!Meta.buyLine(w, 'nope'));
+  assert.ok(Meta.setLine(w, 'sky'));
+  const back = Meta.loadWallet(JSON.parse(JSON.stringify(w)));
+  assert.equal(back.line, 'sky');
+  assert.deepEqual(back.lines, ['ink', 'sky']);
+  assert.equal(Meta.loadWallet({ lines: ['ink'], line: 'mint' }).line, 'ink');
 });

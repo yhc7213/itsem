@@ -203,3 +203,140 @@ test('daily seed depends only on the date', () => {
   assert.notEqual(Core.dailySeed('2026-12-24'), Core.dailySeed('2026-12-25'));
   assert.equal(Core.todayKey(new Date(2026, 11, 24)), '2026-12-24');
 });
+
+// ---------- boards with nothing to link ----------
+
+const numTile = (s, v) => ({ id: s.nextId++, v, k: Core.NUM });
+const stoneTile = (s) => ({ id: s.nextId++, v: 0, k: Core.STONE });
+const fill = (s, make) => { for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) s.board[r][c] = make(r, c); };
+
+test('a board with no chain for the target is shuffled until it has one', () => {
+  let shuffled = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const s = Core.newGame({ seed });
+    // fours walled off behind stones, sixes everywhere else: 10 cannot be made until a four meets a six
+    fill(s, (r, c) => (c === 0 ? numTile(s, 4) : c === 1 ? stoneTile(s) : numTile(s, 6)));
+    s.target = 12;
+    s.next = 10;
+    assert.equal(Core.findPath(s.board, 10), null, 'the test board starts out stuck');
+    const before = s.board.flat().map((t) => t.id).sort((a, b) => a - b);
+    const res = Core.swapTarget(s);
+    assert.ok(res.fix && res.fix.shuffled, 'the dead board is noticed');
+    assert.ok(Core.findPath(s.board, s.target), `seed ${seed} left stuck`);
+    if (!res.fix.retargeted) {
+      shuffled += 1;
+      assert.equal(s.target, 10);
+      assert.deepEqual(s.board.flat().map((t) => t.id).sort((a, b) => a - b), before, 'a shuffle keeps the same tiles');
+    }
+  }
+  assert.ok(shuffled >= 30, `a shuffle alone fixes most boards (${shuffled}/40)`);
+});
+
+test('when no shuffle can help, the target changes to one the board can make', () => {
+  const s = Core.newGame({ seed: 5 });
+  fill(s, () => numTile(s, 6)); // only multiples of six can be made
+  s.target = 12;
+  s.next = 11;
+  const res = Core.swapTarget(s);
+  assert.ok(res.fix.retargeted);
+  assert.equal(s.target, 12);
+  assert.ok(Core.findPath(s.board, s.target));
+  assert.notEqual(s.next, s.target);
+});
+
+test('a board that cannot make any target is dealt again', () => {
+  const s = Core.newGame({ seed: 6 });
+  fill(s, () => stoneTile(s));
+  const res = Core.swapTarget(s);
+  assert.ok(res.fix.rebuilt);
+  assert.ok(Core.findPath(s.board, s.target));
+});
+
+test('every way of changing the board leaves a chain to make', () => {
+  for (let seed = 300; seed < 330; seed++) {
+    const s = Core.newGame({ mode: seed % 2 ? 'classic' : 'stage', seed, stage: 1 + (seed % 40) });
+    const rng = Core.makeRng(seed);
+    for (let i = 0; i < 400 && !s.over; i++) {
+      const roll = rng();
+      if (roll < 0.08) Core.swapTarget(s);
+      else if (roll < 0.14) Core.useShuffle(s);
+      else if (roll < 0.22) Core.useHammer(s, Math.floor(rng() * ROWS), Math.floor(rng() * COLS));
+      else if (roll < 0.26) Core.useTurns(s);
+      else if (roll < 0.3) Core.useSwap(s);
+      else Core.applyPath(s, Core.searchPaths(s.board, s.target, { mode: 'collect', limit: 6, nodeCap: 4000, rng })[0]);
+      if (s.over && Core.canContinue(s)) Core.continueGame(s);
+      if (!s.over) assert.ok(Core.findPath(s.board, s.target), `seed ${seed} step ${i} left stuck`);
+    }
+  }
+});
+
+// ---------- move record ----------
+
+test('a recorded game plays back to exactly the same game', () => {
+  for (let seed = 500; seed < 530; seed++) {
+    const mode = ['classic', 'stage', 'daily'][seed % 3];
+    const setup = { mode, seed, dayKey: mode === 'daily' ? '2026-12-24' : null, stage: mode === 'stage' ? 1 + (seed % 30) : 0 };
+    const s = Core.newGame(setup);
+    const rng = Core.makeRng(seed * 7);
+    for (let i = 0; i < 500 && !s.over; i++) {
+      const roll = rng();
+      if (roll < 0.08) Core.swapTarget(s);
+      else if (roll < 0.12) Core.useShuffle(s);
+      else if (roll < 0.18) Core.useHammer(s, Math.floor(rng() * ROWS), Math.floor(rng() * COLS));
+      else if (roll < 0.21) Core.useTurns(s);
+      else if (roll < 0.24) Core.useSwap(s);
+      else Core.applyPath(s, Core.searchPaths(s.board, s.target, { mode: 'collect', limit: 6, nodeCap: 4000, rng })[0]);
+      if (s.over && Core.canContinue(s) && rng() < 0.5) Core.continueGame(s);
+    }
+    assert.ok(s.over);
+    const saved = JSON.parse(JSON.stringify(s)); // as it would come back from storage
+    const again = Core.replay(setup, saved.log);
+    assert.ok(again, `seed ${seed} did not play back`);
+    assert.deepEqual(again, saved);
+  }
+});
+
+test('a record that was tampered with does not play back', () => {
+  const setup = { mode: 'classic', seed: 4242 };
+  const s = Core.newGame(setup);
+  while (!s.over) Core.applyPath(s, Core.findPath(s.board, s.target));
+  const log = s.log.slice();
+  assert.equal(Core.replay(setup, log).score, s.score);
+  assert.equal(Core.replay({ ...setup, seed: 4243 }, log), null, 'another board');
+  assert.equal(Core.replay(setup, [...log, log[0]]), null, 'a move after the end');
+  assert.equal(Core.replay(setup, ['pAA']), null, 'the same tile twice');
+  assert.equal(Core.replay(setup, ['pAz']), null, 'a letter that is no cell');
+  assert.equal(Core.replay(setup, ['x']), null);
+  assert.equal(Core.replay(setup, [42]), null);
+  assert.equal(Core.replay(setup, 'pAB'), null);
+  assert.equal(Core.replay({ mode: 'daily', seed: 1 }, ['s']), null, 'no items in the daily puzzle');
+  assert.equal(Core.replay({ mode: 'stage', seed: 1, stage: 0 }, []), null);
+  assert.equal(Core.replay({ mode: 'nope', seed: 1 }, []), null);
+  assert.equal(Core.replay(setup, new Array(Core.MAX_LOG + 1).fill('w')), null);
+  const part = Core.replay(setup, log.slice(0, 3));
+  assert.ok(part && !part.over && part.clears === 3);
+});
+
+test('a game saved before moves were recorded is marked as unrecorded', () => {
+  const s = Core.newGame({ seed: 9 });
+  Core.applyPath(s, Core.findPath(s.board, s.target));
+  const old = JSON.parse(JSON.stringify(s));
+  delete old.log;
+  delete old.used.swap;
+  const back = Core.migrate(old);
+  assert.equal(back.log, null);
+  assert.equal(back.used.swap, 0);
+  assert.ok(Core.applyPath(back, Core.findPath(back.board, back.target)), 'it still plays');
+  assert.equal(back.log, null);
+});
+
+test('the swap refill gives one swap back, up to the cap', () => {
+  const s = Core.newGame({ seed: 10 });
+  assert.equal(s.swaps, RULES.startSwaps);
+  assert.ok(Core.useSwap(s));
+  assert.equal(s.swaps, RULES.startSwaps + 1);
+  assert.ok(Core.usedAny(s));
+  while (s.swaps < RULES.maxSwaps) Core.useSwap(s);
+  assert.equal(Core.useSwap(s), null, 'full');
+  assert.equal(Core.useSwap(Core.newGame({ mode: 'daily', seed: 10, dayKey: '2026-12-24' })), null);
+});

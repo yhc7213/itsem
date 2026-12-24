@@ -1,9 +1,10 @@
 // app.js — screens, input, saving. Rules live in core.js, drawing in render.js.
 import * as Core from './core.js';
-import { Renderer, makePalette, THEME_RAMPS } from './render.js';
+import { Renderer, makePalette, THEME_RAMPS, LINE_COLORS } from './render.js';
 import { Sfx } from './audio.js';
 import * as Meta from './meta.js';
 import { Ads } from './ads.js';
+import { Online } from './online.js';
 
 const $ = (s) => document.querySelector(s);
 
@@ -91,6 +92,7 @@ let openSheetEl = null;
 let demoRun = 0;
 let duel = null;      // the challenge on offer or in play: { seed, score, name, code }
 let armed = false;    // the hammer is waiting for a tile
+let paid = null;      // the hint that was paid for, kept up until the board changes: { path, key }
 let lastEarn = 0;     // beads paid for the game that just ended
 let doubled = false;
 
@@ -118,7 +120,7 @@ function applySettings() {
   const dark = settings.theme === 'dark' || (settings.theme === 'auto' && !!darkQuery && darkQuery.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   $('#meta-theme').setAttribute('content', dark ? '#0F131A' : '#F4F1EA');
-  renderer.palette = makePalette(dark ? 'dark' : 'light', wallet.theme);
+  renderer.palette = makePalette(dark ? 'dark' : 'light', wallet.theme, wallet.line);
   demo.palette = renderer.palette;
   // progress bars and badges follow the tile theme
   const ramp = renderer.palette.ramp;
@@ -433,6 +435,8 @@ const ICONS = {
   hammer: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 4.5l6 6-2.6 2.6-6-6z" /><path d="M12.2 9.2l-7.7 7.7a1.8 1.8 0 0 0 2.6 2.6l7.7-7.7" /></svg>',
   shuffle: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h2.5c4.5 0 6.5 10 11 10H20" /><path d="M4 17h2.5c1.6 0 2.9-1.3 4-3M13.5 10c1.1-1.7 2.4-3 4-3H20" /><path d="M17.5 4.5L20 7l-2.5 2.5M17.5 14.5L20 17l-2.5 2.5" /></svg>',
   turns: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" /><path d="M12 8.4v7.2M8.4 12h7.2" /></svg>',
+  swap: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h11l-3-3M17 16H6l3 3" /></svg>',
+  hint: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.3 17.6h5.4M10.4 20.4h3.2" /><path d="M12 3.6a5.9 5.9 0 0 0-3.5 10.6c.6.5.8 1 .8 1.7h5.4c0-.7.2-1.2.8-1.7A5.9 5.9 0 0 0 12 3.6z" /></svg>',
 };
 
 function itemRow(kind) {
@@ -455,8 +459,10 @@ for (const kind of Core.ITEM_KINDS) {
 function setBag() {
   const b = $('#btn-items');
   const on = !!state && Core.itemsAllowed(state);
-  const n = wallet.inv.hammer + wallet.inv.shuffle + wallet.inv.turns;
+  const n = Core.ITEM_KINDS.reduce((sum, k) => sum + wallet.inv[k], 0);
   b.classList.toggle('off', !on);
+  $('#btn-hint').classList.toggle('off', !on);
+  $('#hint-count').textContent = wallet.inv.hint > 0 ? String(wallet.inv.hint) : '';
   $('#bag-count').textContent = n > 0 ? String(n) : '';
   b.classList.toggle('nudge', on && !state.over && state.moves <= 2 && n > 0 && Core.ITEM_KINDS.some((k) => Core.canUse(state, k)));
 }
@@ -469,6 +475,7 @@ function paintItems() {
     let off = true;
     if (state.used[kind] >= Core.RULES.itemCap) { act.textContent = '이 판에서 다 썼어요'; act.classList.add('plain'); }
     else if (kind === 'turns' && state.moves >= Core.RULES.maxMoves) { act.textContent = '턴이 가득 찼어요'; act.classList.add('plain'); }
+    else if (kind === 'swap' && state.swaps >= Core.RULES.maxSwaps) { act.textContent = '바꾸기가 가득 찼어요'; act.classList.add('plain'); }
     else if (wallet.inv[kind] > 0) { act.textContent = `쓰기 · ${wallet.inv[kind]}개`; act.classList.add('go'); off = false; }
     else {
       act.innerHTML = beadHtml(Meta.PRICES[kind]);
@@ -522,6 +529,14 @@ async function useItem(kind) {
     await renderer.reconcile(state.board);
     if (res) setTarget(false);
     locked = false;
+  } else if (kind === 'swap') {
+    Core.useSwap(state);
+    saveWallet();
+    persist();
+    sfx.swap();
+    sfx.vibrate(16);
+    setSwaps();
+    replay($('#btn-swap'), 'flip');
   } else {
     const res = Core.useTurns(state);
     saveWallet();
@@ -575,6 +590,41 @@ function findHint(preferShort) {
 function cancelHint() {
   clearTimeout(hintTimer);
   renderer.setHint(null);
+  $('#btn-hint').classList.remove('lit');
+}
+
+// The board as it stands now. A hint that was paid for is good until this changes.
+const posKey = () => `${state.seed}:${state.rngState}:${state.target}:${state.clears}`;
+const paidHere = () => !!paid && !!state && paid.key === posKey();
+
+function showPaid() {
+  clearTimeout(hintTimer);
+  renderer.setHint(paid.path, true, true);
+  $('#btn-hint').classList.add('lit');
+}
+
+// The lamp: shows the longest chain there is. Costs a hint, or beads when none are left.
+function payHint() {
+  if (locked || !state || state.over || armed || activePointer !== null) return;
+  if (!Core.itemsAllowed(state)) { toast('오늘의 퍼즐과 도전은 힌트 없이 겨뤄요', 2400); return; }
+  if (paidHere()) { showPaid(); toast(`${paid.path.length}칸짜리 길이 보이고 있어요`); return; }
+  if (wallet.inv.hint <= 0 && wallet.beads < Meta.PRICES.hint) {
+    sfx.bad();
+    toast(`구슬이 ${fmt(Meta.PRICES.hint - wallet.beads)}개 모자라요`);
+    return;
+  }
+  const best = Core.searchPaths(state.board, state.target, { mode: 'longest', nodeCap: 160000 });
+  if (!best) return;
+  const how = Meta.takeItem(wallet, 'hint');
+  if (!how) return;
+  saveWallet();
+  setBag();
+  paid = { path: best, key: posKey() };
+  coach('');
+  showPaid();
+  sfx.swap();
+  sfx.vibrate(14);
+  toast(how === 'bought' ? `구슬 ${Meta.PRICES.hint}개로 힌트를 봤어요 · ${best.length}칸` : `가장 긴 길은 ${best.length}칸이에요`, 2200);
 }
 
 function coach(html) {
@@ -599,9 +649,13 @@ function idle() {
     renderer.setHint(findHint(true), true);
     return;
   }
+  if (paidHere()) { showPaid(); return; }
+  paid = null;
+  // with only a chain or two on the board the free hint does not keep the player waiting
+  const scarce = Core.searchPaths(state.board, state.target, { mode: 'collect', limit: 3, nodeCap: 6000 }).length < 3;
   hintTimer = setTimeout(() => {
     if (!locked && !path.length && state && !state.over) renderer.setHint(findHint(false), false);
-  }, 10000);
+  }, scarce ? 3500 : 10000);
 }
 
 // ---------- game flow ----------
@@ -725,7 +779,7 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   activePointer = e.pointerId;
   try { canvas.setPointerCapture(e.pointerId); } catch { /* older browsers */ }
-  cancelHint();
+  if (!paidHere()) cancelHint(); // a hint that was paid for stays up while it is traced
   path = [];
   lastPt = null;
   trace(localPoint(e));
@@ -829,7 +883,7 @@ async function swap() {
   if (locked || !state || state.over || activePointer !== null) return;
   if (state.swaps <= 0) {
     sfx.bad();
-    toast('바꾸기를 다 썼어요 · 레벨이 오르면 채워져요', 2400);
+    toast(Core.itemsAllowed(state) ? '바꾸기를 다 썼어요 · 가방에서 채울 수 있어요' : '바꾸기를 다 썼어요 · 레벨이 오르면 채워져요', 2400);
     return;
   }
   const res = Core.swapTarget(state);
@@ -959,6 +1013,7 @@ function finish() {
   saveWallet();
   lastEarn = beads;
   doubled = false;
+  postScore();
 
   $('#over-title').textContent = title;
   $('#over-badge').hidden = !isBest;
@@ -1047,7 +1102,7 @@ async function share() {
 // ---------- shop ----------
 
 const shopItemEls = {};
-for (const kind of Core.ITEM_KINDS) {
+for (const kind of Meta.SHOP) {
   const el = itemRow(kind);
   el.addEventListener('click', () => {
     sfx.unlock();
@@ -1065,7 +1120,7 @@ for (const kind of Core.ITEM_KINDS) {
   shopItemEls[kind] = el;
 }
 
-let confirmTheme = null; // a tile theme costs a lot, so it takes two taps
+let confirmTheme = null; // a tile theme or a line colour costs a lot, so it takes two taps
 let confirmThemeTimer = 0;
 
 function pickTheme(t) {
@@ -1096,9 +1151,39 @@ function pickTheme(t) {
   paintShop();
 }
 
+// Line colours work like tile themes: owned ones switch at once, new ones take two taps.
+function pickLine(t) {
+  const tag = `line:${t.id}`;
+  if (wallet.line === t.id) return;
+  if (wallet.lines.includes(t.id)) {
+    Meta.setLine(wallet, t.id);
+    sfx.swap();
+  } else if (wallet.beads < t.price) {
+    sfx.bad();
+    toast(`구슬이 ${fmt(t.price - wallet.beads)}개 모자라요`);
+    return;
+  } else if (confirmTheme !== tag) {
+    confirmTheme = tag;
+    clearTimeout(confirmThemeTimer);
+    confirmThemeTimer = setTimeout(() => { confirmTheme = null; paintShop(); }, 3000);
+    sfx.tap();
+    paintShop();
+    return;
+  } else {
+    Meta.buyLine(wallet, t.id);
+    Meta.setLine(wallet, t.id);
+    sfx.buy();
+    toast(`${t.name} 선으로 바꿨어요`);
+  }
+  confirmTheme = null;
+  saveWallet();
+  applySettings();
+  paintShop();
+}
+
 function paintShop() {
   paintBeads();
-  for (const kind of Core.ITEM_KINDS) {
+  for (const kind of Meta.SHOP) {
     const el = shopItemEls[kind];
     el.querySelector('.item-text span').textContent = `${Meta.ITEMS[kind].desc} · ${wallet.inv[kind]}개 있어요`;
     const act = el.querySelector('.item-act');
@@ -1125,11 +1210,136 @@ function paintShop() {
     el.addEventListener('click', () => { sfx.unlock(); pickTheme(t); });
     box.appendChild(el);
   }
+  const lines = $('#shop-lines');
+  lines.innerHTML = '';
+  for (const t of Meta.LINES) {
+    const owned = wallet.lines.includes(t.id);
+    const using = wallet.line === t.id;
+    const el = document.createElement('button');
+    el.className = 'item-row';
+    el.innerHTML = `<span class="swatches line"><i style="background:${LINE_COLORS[t.id][mode][0]}"></i></span><span class="item-text"><b></b><span></span></span><span class="item-act"></span>`;
+    el.querySelector('b').textContent = t.name;
+    el.querySelector('.item-text span').textContent = using ? '지금 쓰는 선이에요' : owned ? '가지고 있어요' : '숫자를 잇는 선 색이 바뀌어요';
+    const act = el.querySelector('.item-act');
+    if (using) { act.textContent = '쓰는 중'; act.classList.add('plain'); }
+    else if (owned) { act.textContent = '쓰기'; act.classList.add('go'); }
+    else if (confirmTheme === `line:${t.id}`) { act.textContent = '한 번 더 눌러 사기'; act.classList.add('go'); }
+    else { act.innerHTML = beadHtml(t.price); act.classList.toggle('poor', wallet.beads < t.price); }
+    el.addEventListener('click', () => { sfx.unlock(); pickLine(t); });
+    lines.appendChild(el);
+  }
   const ad = $('#shop-ad');
   const left = Meta.adLeft(wallet, Core.todayKey());
   ad.hidden = !Ads.ready;
   ad.classList.toggle('poor', left <= 0);
   ad.textContent = left > 0 ? `광고 보고 구슬 ${Meta.AD.beads}개 받기 · 오늘 ${left}번 남음` : '오늘 광고 보상을 다 받았어요';
+}
+
+// ---------- online ranking ----------
+
+const LB_SUB = {
+  daily: () => { const d = new Date(); return `${d.getMonth() + 1}월 ${d.getDate()}일 · 모두 같은 판에서 겨뤄요`; },
+  endless: () => '아이템 없이 끝낸 판의 최고 점수예요',
+  stage: () => '스테이지에서 모은 별이 많은 순서예요',
+};
+const LB_JOIN = {
+  daily: '오늘의 퍼즐을 끝내면 순위에 올라요',
+  endless: '끝없이를 아이템 없이 끝내면 순위에 올라요',
+  stage: '스테이지를 깨면 순위에 올라요',
+};
+const LB_NAME = { daily: '오늘', endless: '끝없이', stage: '스테이지' };
+
+let lbTab = 'daily';
+let lbCall = 0;
+let lbBack = null; // the sheet to go back to when the ranking was opened from it
+
+function lbRow(board, r, mine) {
+  const li = document.createElement(mine ? 'div' : 'li');
+  li.className = `lb-row${r.rank <= 3 ? ` r${r.rank}` : ''}${r.me || mine ? ' me' : ''}`;
+  li.style.animationDelay = `${Math.min(12, r.rank - 1) * 28}ms`;
+  const rank = document.createElement('span');
+  rank.className = 'lb-rank';
+  rank.textContent = String(r.rank);
+  const name = document.createElement('span');
+  name.className = `lb-name${r.name ? '' : ' anon'}`;
+  name.textContent = r.name || '익명'; // names come from other players: text only, never markup
+  if (r.me || mine) name.appendChild(document.createElement('em')).textContent = '나';
+  const score = document.createElement('span');
+  score.className = 'lb-score';
+  if (board === 'stage') {
+    score.innerHTML = '<i class="star-ic"></i>';
+    score.append(fmt(r.score));
+    score.appendChild(document.createElement('small')).textContent = `${fmt(r.extra)}단계`;
+  } else score.textContent = fmt(r.score);
+  li.append(rank, name, score);
+  return li;
+}
+
+async function loadBoard(tab) {
+  lbTab = tab;
+  for (const b of $('#lb-tabs').children) b.setAttribute('aria-checked', String(b.dataset.v === tab));
+  $('#lb-sub').textContent = LB_SUB[tab]();
+  $('#lb-total').textContent = '';
+  $('#lb-mine').hidden = true;
+  const list = $('#lb-list');
+  list.innerHTML = '<li class="lb-row ghost"><span>0</span></li>'.repeat(5);
+  const call = ++lbCall;
+  const data = await Online.top(tab, Core.todayKey());
+  if (call !== lbCall) return; // another tab was picked meanwhile
+  list.innerHTML = '';
+  const note = (text) => { const li = document.createElement('li'); li.className = 'lb-empty'; li.textContent = text; list.appendChild(li); };
+  if (!data) { note('순위를 불러오지 못했어요.\n연결을 확인하고 다시 눌러 주세요.'); return; }
+  $('#lb-total').textContent = data.total ? `${fmt(data.total)}명` : '';
+  if (!data.top.length) note('아직 기록이 없어요.\n첫 기록을 남겨 보세요.');
+  for (const r of data.top) list.appendChild(lbRow(tab, r, false));
+  const mine = $('#lb-mine');
+  mine.innerHTML = '';
+  if (data.me && !data.top.some((r) => r.me)) { // further down than the list goes
+    mine.appendChild(lbRow(tab, { ...data.me, name: settings.name }, true));
+    mine.hidden = false;
+  } else if (!data.me) {
+    mine.appendChild(document.createElement('p')).textContent = LB_JOIN[tab];
+    mine.hidden = false;
+  }
+}
+
+function openBoard(tab, back = null) {
+  lbBack = back;
+  $('#lb-name').value = settings.name;
+  openSheet('#sheet-lb');
+  loadBoard(tab);
+}
+
+function closeBoard() {
+  const back = lbBack;
+  lbBack = null;
+  if (back && state && state.over) openSheet(back); else closeSheet(); // back to the result it was opened from
+}
+
+// Sends the finished game off to be checked, and shows where it landed once the answer is back.
+function postScore() {
+  const btn = $('#over-lb');
+  btn.hidden = true;
+  const board = Online.ready ? Online.boardOf(state) : null;
+  if (!board) return;
+  const game = state;
+  Online.submit(game, settings.name).then((r) => {
+    if (!r || !r.me || state !== game) return;
+    btn.dataset.v = board;
+    btn.textContent = `${LB_NAME[board]} 순위 ${fmt(r.me.rank)}위 · ${fmt(r.total)}명 중`;
+    btn.hidden = false;
+  });
+}
+
+function setName(value) {
+  const name = Meta.cleanName(value);
+  $('#set-name').value = name;
+  $('#lb-name').value = name;
+  if (name === settings.name) return;
+  settings.name = name;
+  store.set(K.settings, settings);
+  if (!Online.ready) return;
+  Online.rename(name).then((ok) => { if (ok && openSheetEl && openSheetEl.id === 'sheet-lb') loadBoard(lbTab); });
 }
 
 // ---------- attendance ----------
@@ -1292,14 +1502,21 @@ $('#btn-items').addEventListener('click', () => {
   openSheet('#sheet-items');
 });
 
-const nameEl = $('#set-name');
-nameEl.value = settings.name;
-nameEl.addEventListener('change', () => {
-  settings.name = Meta.cleanName(nameEl.value);
-  nameEl.value = settings.name;
-  store.set(K.settings, settings);
-});
-nameEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameEl.blur(); });
+$('#btn-hint').addEventListener('click', () => { sfx.unlock(); payHint(); });
+
+for (const el of [$('#set-name'), $('#lb-name')]) {
+  el.value = settings.name;
+  el.addEventListener('change', () => setName(el.value));
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter') el.blur(); });
+}
+$('#btn-lb').hidden = !Online.ready;
+$('#how-lb').hidden = !Online.ready;
+tap('#btn-lb', () => openBoard(lbTab));
+tap('#lb-close', closeBoard);
+tap('#over-lb', () => openBoard($('#over-lb').dataset.v || 'daily', '#sheet-over'));
+for (const b of $('#lb-tabs').children) {
+  b.addEventListener('click', () => { sfx.unlock(); sfx.tap(); loadBoard(b.dataset.v); });
+}
 tap('#how-close', closeSheet);
 tap('#menu-close', closeSheet);
 tap('#menu-resume', closeSheet);
@@ -1328,12 +1545,14 @@ for (const b of $('#set-theme').children) {
 }
 $('#btn-swap').addEventListener('click', () => { sfx.unlock(); swap(); });
 
-$('#scrim').addEventListener('click', () => {
-  if (openSheetEl && !STICKY.has(openSheetEl.id)) closeSheet();
-});
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && openSheetEl && !STICKY.has(openSheetEl.id)) closeSheet();
-});
+// Closing a sheet from outside it. The ranking goes back to the result it was opened from.
+function dismiss() {
+  if (!openSheetEl || STICKY.has(openSheetEl.id)) return;
+  if (openSheetEl.id === 'sheet-lb') closeBoard(); else closeSheet();
+}
+
+$('#scrim').addEventListener('click', dismiss);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') dismiss(); });
 
 // ---------- boot ----------
 
@@ -1350,6 +1569,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) persi
 applySettings();
 refreshHome();
 runDemo();
+
+Online.flush(settings.name); // scores that could not be sent last time
 
 const incoming = readChallenge();
 if (incoming) offerDuel(incoming); else maybeAttend();

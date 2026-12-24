@@ -9,6 +9,10 @@ export const STONE = 2; // cannot be linked; breaks when a tile next to it is cl
 
 export const MAX_V = 6;
 
+// Bumped whenever a change would make an old game play out differently.
+// A score is only checked by a server that runs the same rules.
+export const RULES_VERSION = 3;
+
 export const RULES = {
   startMoves: 12,
   maxMoves: 20,
@@ -313,6 +317,23 @@ export function searchPaths(board, target, { mode = 'first', nodeCap = 40000, li
 
 export const findPath = (board, target) => searchPaths(board, target, { mode: 'first' });
 
+// ---------- move record ----------
+// Each thing the player does is one short string: a chain is 'p' and a letter per tile,
+// 'w' swaps the target, 'h' and a letter is the hammer, 's' 't' 'r' the other items, 'c' a continue.
+// The rules are deterministic, so the same record played from the same seed gives the same game.
+
+const CELLS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnop'; // one letter per cell, row by row
+export const MAX_LOG = 3000;
+
+function note(state, op) {
+  if (Array.isArray(state.log)) state.log.push(op);
+}
+
+function cellOf(ch) {
+  const i = CELLS.indexOf(ch);
+  return i < 0 ? null : [Math.floor(i / COLS), i % COLS];
+}
+
 // ---------- game ----------
 
 function shuffleBoard(board, rng) {
@@ -371,8 +392,9 @@ export function newGame({ mode = 'classic', seed, dayKey = null, stage = 0, conf
     missionsDone: 0,
     nextId: 1,
     over: false,
-    used: { hammer: 0, shuffle: 0, turns: 0 },
+    used: { hammer: 0, shuffle: 0, turns: 0, swap: 0 },
     cont: 0,
+    log: [], // every move since the start, so the game can be played back and checked
   };
   if (cfg) {
     state.stage = cfg.n;
@@ -406,7 +428,10 @@ export function migrate(state) {
   if (!state || typeof state !== 'object') return null;
   // games saved before items existed
   if (!state.used || typeof state.used !== 'object') state.used = { hammer: 0, shuffle: 0, turns: 0 };
+  if (typeof state.used.swap !== 'number') state.used.swap = 0;
   if (typeof state.cont !== 'number') state.cont = 0;
+  // a game that was under way before moves were recorded cannot be played back
+  if (!Array.isArray(state.log)) state.log = null;
   if (state.v === 2) return state;
   if (state.v !== 1) return null;
   const rng = makeRng(state.rngState);
@@ -428,6 +453,7 @@ export function swapTarget(state) {
   const rng = makeRng(state.rngState);
   [state.target, state.next] = [state.next, state.target];
   state.swaps -= 1;
+  note(state, 'w');
   const fix = ensureSolvable(state, rng);
   if (fix && fix.retargeted && state.next === state.target) state.next = pickTarget(state, rng, state.target);
   state.rngState = rng.state();
@@ -482,6 +508,7 @@ export function applyPath(state, path) {
   const rng = makeRng(state.rngState);
   const board = state.board;
   const len = path.length;
+  note(state, `p${path.map(([r, c]) => CELLS[r * COLS + c]).join('')}`);
   const hasWild = path.some(([r, c]) => board[r][c].k === WILD);
   state.streak = len >= RULES.streakLen ? state.streak + 1 : 0;
   state.bestStreak = Math.max(state.bestStreak, state.streak);
@@ -582,7 +609,7 @@ export function applyPath(state, path) {
 // ---------- items ----------
 // Items work in stages and in endless games; the daily puzzle and challenges stay a level field.
 
-export const ITEM_KINDS = ['hammer', 'shuffle', 'turns'];
+export const ITEM_KINDS = ['hammer', 'shuffle', 'turns', 'swap'];
 
 export const itemsAllowed = (state) => state.mode === 'classic' || state.mode === 'stage';
 
@@ -590,11 +617,12 @@ export function canUse(state, kind) {
   if (!state || state.over || !itemsAllowed(state) || !ITEM_KINDS.includes(kind)) return false;
   if (state.used[kind] >= RULES.itemCap) return false;
   if (kind === 'turns' && state.moves >= RULES.maxMoves) return false;
+  if (kind === 'swap' && state.swaps >= RULES.maxSwaps) return false;
   return true;
 }
 
 // true once an item or a continue has touched this game: its score no longer compares with clean ones
-export const usedAny = (state) => state.cont + state.used.hammer + state.used.shuffle + state.used.turns > 0;
+export const usedAny = (state) => state.cont + ITEM_KINDS.reduce((n, k) => n + (state.used[k] || 0), 0) > 0;
 
 function afterItem(state, rng) {
   const fix = ensureSolvable(state, rng);
@@ -612,6 +640,7 @@ export function useHammer(state, r, c) {
   const rng = makeRng(state.rngState);
   state.board[r][c] = null;
   state.used.hammer += 1;
+  note(state, `h${CELLS[r * COLS + c]}`);
   const { falls, spawns } = collapse(state, rng);
   // in a stage the broken tile counts toward the goals it fits
   const completed = [];
@@ -638,6 +667,7 @@ export function useShuffle(state) {
   const rng = makeRng(state.rngState);
   shuffleBoard(state.board, rng);
   state.used.shuffle += 1;
+  note(state, 's');
   const fix = afterItem(state, rng);
   return { fix, target: state.target, next: state.next };
 }
@@ -647,7 +677,17 @@ export function useTurns(state) {
   const before = state.moves;
   state.moves = Math.min(RULES.maxMoves, state.moves + RULES.itemTurns);
   state.used.turns += 1;
+  note(state, 't');
   return { moves: state.moves, gain: state.moves - before };
+}
+
+// Hands back one target swap.
+export function useSwap(state) {
+  if (!canUse(state, 'swap')) return null;
+  state.swaps += 1;
+  state.used.swap += 1;
+  note(state, 'r');
+  return { swaps: state.swaps };
 }
 
 // One second wind per game, once the turns have run out.
@@ -661,6 +701,7 @@ export function continueGame(state) {
   state.over = false;
   state.cont = 1;
   state.moves = RULES.contMoves;
+  note(state, 'c');
   const fix = afterItem(state, rng);
   return { moves: state.moves, fix, target: state.target, next: state.next };
 }
@@ -671,3 +712,38 @@ export function todayKey(d = new Date()) {
 }
 
 export const dailySeed = (key) => hashString(`itsem:${key}`);
+
+// ---------- playing a record back ----------
+
+const MODES = ['classic', 'daily', 'duel', 'stage'];
+
+// Starts the game again from its seed and applies every recorded move.
+// Returns the game as it stands after the last one, or null when any move is not allowed.
+export function replay({ mode, seed, dayKey = null, stage = 0 }, log) {
+  if (!MODES.includes(mode) || !Array.isArray(log) || log.length > MAX_LOG) return null;
+  if (!Number.isInteger(seed) || seed < 0 || seed > 0xFFFFFFFF) return null;
+  if (mode === 'stage' && !(Number.isInteger(stage) && stage >= 1)) return null;
+  const state = newGame({ mode, seed, dayKey, stage });
+  for (const op of log) {
+    if (typeof op !== 'string' || op.length < 1 || op.length > 1 + ROWS * COLS) return null;
+    let done = null;
+    if (op[0] === 'p') {
+      const path = [];
+      for (let i = 1; i < op.length; i++) {
+        const cell = cellOf(op[i]);
+        if (!cell) return null;
+        path.push(cell);
+      }
+      done = applyPath(state, path);
+    } else if (op[0] === 'h' && op.length === 2) {
+      const cell = cellOf(op[1]);
+      done = cell && useHammer(state, cell[0], cell[1]);
+    } else if (op === 'w') done = swapTarget(state);
+    else if (op === 's') done = useShuffle(state);
+    else if (op === 't') done = useTurns(state);
+    else if (op === 'r') done = useSwap(state);
+    else if (op === 'c') done = continueGame(state);
+    if (!done) return null;
+  }
+  return state;
+}

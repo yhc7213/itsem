@@ -1,13 +1,18 @@
 // meta.js — everything that outlives a single game: beads, the shop, attendance, challenge links.
 // Pure logic with no DOM, so Node can test it.
 
-export const PRICES = { hammer: 90, shuffle: 60, turns: 120, cont: 150 };
+export const PRICES = { hammer: 90, shuffle: 60, turns: 120, swap: 40, hint: 15, cont: 150 };
 
 export const ITEMS = {
   hammer: { name: '망치', desc: '타일 하나를 골라 깨요' },
   shuffle: { name: '섞기', desc: '판 전체를 다시 섞어요' },
   turns: { name: '턴 +3', desc: '남은 턴을 3 늘려요' },
+  swap: { name: '바꾸기 +1', desc: '목표 바꾸기를 1번 채워요' },
+  hint: { name: '힌트', desc: '가장 길게 이을 길을 보여 줘요' },
 };
+
+// the order the shop lists them in; the hint is not used from the bag but from its own button
+export const SHOP = ['hint', 'shuffle', 'hammer', 'turns', 'swap'];
 
 export const THEMES = [
   { id: 'default', name: '기본', price: 0 },
@@ -17,14 +22,22 @@ export const THEMES = [
   { id: 'sea', name: '밤바다', price: 800 },
 ];
 
+// the colour of the line a chain is drawn with
+export const LINES = [
+  { id: 'ink', name: '먹색', price: 0 },
+  { id: 'sky', name: '하늘', price: 300 },
+  { id: 'grape', name: '포도', price: 300 },
+  { id: 'mint', name: '민트', price: 300 },
+];
+
 // seven days in a row, then the track starts over
 export const ATTEND = [
   { beads: 30 },
-  { beads: 40 },
+  { beads: 40, item: 'hint' },
   { beads: 50, item: 'shuffle' },
-  { beads: 60 },
+  { beads: 60, item: 'hint' },
   { beads: 80, item: 'hammer' },
-  { beads: 100 },
+  { beads: 100, item: 'swap' },
   { beads: 200, item: 'turns' },
 ];
 
@@ -35,9 +48,11 @@ export function newWallet() {
   return {
     v: 1,
     beads: 100,
-    inv: { hammer: 1, shuffle: 1, turns: 1 },
+    inv: { hammer: 1, shuffle: 1, turns: 1, swap: 1, hint: 3 },
     themes: ['default'],
     theme: 'default',
+    lines: ['ink'],
+    line: 'ink',
     day: null,   // last day attendance was claimed
     run: 0,      // position on the seven-day track
     adDay: null,
@@ -56,10 +71,13 @@ export function loadWallet(raw) {
   const w = newWallet();
   if (!raw || typeof raw !== 'object') return w;
   w.beads = whole(raw.beads);
-  for (const k of Object.keys(w.inv)) w.inv[k] = whole(raw.inv && raw.inv[k]);
+  // an item this wallet has never heard of keeps the starting amount, so older players get it too
+  for (const k of Object.keys(w.inv)) if (raw.inv && k in raw.inv) w.inv[k] = whole(raw.inv[k]);
   const known = THEMES.map((t) => t.id);
   if (Array.isArray(raw.themes)) w.themes = known.filter((id) => id === 'default' || raw.themes.includes(id));
   w.theme = w.themes.includes(raw.theme) ? raw.theme : 'default';
+  if (Array.isArray(raw.lines)) w.lines = LINES.map((t) => t.id).filter((id) => id === 'ink' || raw.lines.includes(id));
+  w.line = w.lines.includes(raw.line) ? raw.line : 'ink';
   w.day = typeof raw.day === 'string' ? raw.day : null;
   w.run = Math.min(ATTEND.length, whole(raw.run));
   w.adDay = typeof raw.adDay === 'string' ? raw.adDay : null;
@@ -156,6 +174,19 @@ export function buyTheme(wallet, id) {
 export function setTheme(wallet, id) {
   if (!wallet.themes.includes(id)) return false;
   wallet.theme = id;
+  return true;
+}
+
+export function buyLine(wallet, id) {
+  const t = LINES.find((x) => x.id === id);
+  if (!t || wallet.lines.includes(id) || !spend(wallet, t.price)) return false;
+  wallet.lines.push(id);
+  return true;
+}
+
+export function setLine(wallet, id) {
+  if (!wallet.lines.includes(id)) return false;
+  wallet.line = id;
   return true;
 }
 

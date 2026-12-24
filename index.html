@@ -61,6 +61,7 @@
         <i class="rank-bar"><b id="rank-fill"></b></i>
       </div>
       <div class="links">
+        <button class="link-btn" id="btn-lb" hidden>순위</button>
         <button class="link-btn" id="btn-stages">스테이지 목록</button>
         <button class="link-btn" id="btn-how">게임 방법</button>
       </div>
@@ -70,17 +71,25 @@
   <!-- 게임 -->
   <section id="game" class="screen">
     <header class="topbar">
-      <button class="icon-btn" id="btn-pause" aria-label="일시정지">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6v12M15 6v12" /></svg>
-      </button>
+      <div class="top-side">
+        <button class="icon-btn" id="btn-pause" aria-label="일시정지">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6v12M15 6v12" /></svg>
+        </button>
+      </div>
       <div class="level-box">
         <span class="mode" id="mode-label">스테이지 1</span>
         <div class="pips" id="pips"></div>
       </div>
-      <button class="icon-btn bag" id="btn-items" aria-label="아이템">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.2 8.5h11.6l1.1 10.5H5.1z" /><path d="M9 8.5V7.2a3 3 0 0 1 6 0v1.3" /></svg>
-        <span class="bag-count" id="bag-count">0</span>
-      </button>
+      <div class="top-side right">
+        <button class="icon-btn bag" id="btn-hint" aria-label="힌트">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.3 17.6h5.4M10.4 20.4h3.2" /><path d="M12 3.6a5.9 5.9 0 0 0-3.5 10.6c.6.5.8 1 .8 1.7h5.4c0-.7.2-1.2.8-1.7A5.9 5.9 0 0 0 12 3.6z" /></svg>
+          <span class="bag-count" id="hint-count"></span>
+        </button>
+        <button class="icon-btn bag" id="btn-items" aria-label="아이템">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.2 8.5h11.6l1.1 10.5H5.1z" /><path d="M9 8.5V7.2a3 3 0 0 1 6 0v1.3" /></svg>
+          <span class="bag-count" id="bag-count">0</span>
+        </button>
+      </div>
     </header>
 
     <div class="hud">
@@ -141,7 +150,7 @@
     <div class="settings">
       <div class="set-row">
         <label for="set-name">이름</label>
-        <input class="name-input" id="set-name" type="text" maxlength="8" placeholder="도전장에 적힐 이름" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
+        <input class="name-input" id="set-name" type="text" maxlength="8" placeholder="도전장과 순위에 보일 이름" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
       </div>
       <div class="set-row">
         <span>소리</span>
@@ -174,6 +183,7 @@
       <span class="badge" id="over-badge" hidden>최고 기록</span>
     </div>
     <p class="over-best" id="over-best">최고 점수 0</p>
+    <button class="over-lb" id="over-lb" hidden></button>
     <div class="over-rank" id="over-rank">
       <div class="rank-row">
         <span class="rank-name"><b id="over-rank-name">실마리</b><span id="over-rank-next">매듭까지 5,000점</span></span>
@@ -210,6 +220,29 @@
     </div>
     <div class="stage-grid" id="stage-grid"></div>
     <button class="btn quiet" id="stages-close">닫기</button>
+  </div>
+
+  <!-- 온라인 순위 -->
+  <div class="sheet tall" id="sheet-lb" role="dialog" aria-modal="true" aria-labelledby="lb-title">
+    <div class="grab"></div>
+    <div class="sheet-head">
+      <h2 id="lb-title">순위</h2>
+      <span class="lb-total" id="lb-total"></span>
+    </div>
+    <div class="seg lb-tabs" id="lb-tabs" role="radiogroup" aria-label="순위 종류">
+      <button data-v="daily" role="radio">오늘의 퍼즐</button>
+      <button data-v="endless" role="radio">끝없이</button>
+      <button data-v="stage" role="radio">스테이지</button>
+    </div>
+    <p class="note" id="lb-sub"></p>
+    <ol class="lb-list" id="lb-list"></ol>
+    <div class="lb-mine" id="lb-mine" hidden></div>
+    <div class="set-row lb-name-row">
+      <label for="lb-name">순위에 보일 이름</label>
+      <input class="name-input" id="lb-name" type="text" maxlength="8" placeholder="비워 두면 익명" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
+    </div>
+    <p class="note">순위에는 이 이름과 기록만 올라갑니다. 기록은 둔 수를 서버에서 다시 두어 확인합니다.</p>
+    <button class="btn quiet" id="lb-close">닫기</button>
   </div>
 
   <!-- 아이템 (게임 중) -->
@@ -249,6 +282,8 @@
     <div class="list" id="shop-items"></div>
     <h3 class="sub">타일 색</h3>
     <div class="list" id="shop-themes"></div>
+    <h3 class="sub">잇는 선 색</h3>
+    <div class="list" id="shop-lines"></div>
     <p class="note">구슬은 판을 끝낼 때마다 점수 200점에 1개, 미션 하나에 3개씩 받습니다. 출석, 등급 상승, 오늘의 퍼즐 첫 도전, 도전장 승리로도 받습니다.</p>
     <button class="btn quiet" id="shop-close">닫기</button>
   </div>
@@ -288,8 +323,11 @@
       <li><b>미션</b><span>끝없이와 오늘의 퍼즐에서는 판 아래에 미션이 항상 3개 있습니다. 하나를 깨면 턴을 받고 새 미션이 채워집니다.</span></li>
       <li><b>바꾸기</b><span>목표 아래 버튼을 누르면 지금 목표와 다음 목표를 맞바꿉니다. 2번으로 시작하고, 끝없이와 오늘의 퍼즐에서는 레벨이 오를 때마다 1번씩 채워집니다.</span></li>
       <li><b>별과 돌</b><span>6칸 이상 이으면 별 타일이 생깁니다. 0으로 세고 함께 지우면 점수가 2배입니다. 돌 타일은 이을 수 없고, 바로 옆 타일을 지우면 깨집니다.</span></li>
-      <li><b>구슬과 아이템</b><span>판을 끝내면 구슬을 받습니다. 구슬로 망치, 섞기, 턴 +3 아이템과 타일 색을 살 수 있습니다. 아이템은 스테이지와 끝없이에서 쓰고, 화면 오른쪽 위 가방에 있습니다.</span></li>
+      <li><b>막힌 판</b><span>지금 목표를 만들 길이 하나도 없으면 판이 저절로 섞입니다. 턴은 줄지 않습니다. 길이 한두 개뿐일 때는 잠시 기다리면 그중 하나를 알려 줍니다.</span></li>
+      <li><b>힌트</b><span>화면 오른쪽 위 전구를 누르면 지금 가장 길게 이을 수 있는 길을 보여 줍니다. 힌트가 없으면 구슬 15개로 바로 봅니다. 스테이지와 끝없이에서 씁니다.</span></li>
+      <li><b>구슬과 아이템</b><span>판을 끝내면 구슬을 받습니다. 구슬로 힌트, 섞기, 망치, 턴 +3, 바꾸기 +1 아이템과 타일 색, 잇는 선 색을 살 수 있습니다. 아이템은 스테이지와 끝없이에서 쓰고, 화면 오른쪽 위 가방에 있습니다.</span></li>
       <li><b>도전장</b><span>아이템 없이 끝낸 판은 결과 화면에서 도전장으로 보낼 수 있습니다. 받은 사람은 같은 판에서 시작해 점수를 겨룹니다.</span></li>
+      <li id="how-lb" hidden><b>순위</b><span>오늘의 퍼즐 점수, 아이템 없이 끝낸 끝없이 최고 점수, 스테이지에서 모은 별로 다른 사람들과 순위를 겨룹니다. 홈 화면의 순위에서 봅니다.</span></li>
     </ol>
     <button class="btn primary" id="how-close">알겠어요</button>
   </div>

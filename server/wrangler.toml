@@ -1,0 +1,14 @@
+# Cloudflare Workers settings for 잇셈's ranking server. See README.md in this folder.
+name = "itsem-rank"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+
+[vars]
+# Pages that may call this server from a browser, separated by commas.
+ORIGINS = "https://yhc7213.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "itsem"
+# Replace with the id printed by:  npx wrangler d1 create itsem
+database_id = "00000000-0000-0000-0000-000000000000"

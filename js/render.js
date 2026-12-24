@@ -87,15 +87,25 @@ export const THEME_RAMPS = {
   },
 };
 
+// The colour of the line while a chain is being drawn: [line, number on it]. 'ink' is the plain one.
+export const LINE_COLORS = {
+  ink: { light: [BASE.light.ink, BASE.light.inkText], dark: [BASE.dark.ink, BASE.dark.inkText] },
+  sky: { light: ['#2F86E0', '#FFFFFF'], dark: ['#6DB6FF', '#06203A'] },
+  grape: { light: ['#7B55E0', '#FFFFFF'], dark: ['#B59CFF', '#1C0F45'] },
+  mint: { light: ['#0FA380', '#FFFFFF'], dark: ['#52D9B5', '#06281F'] },
+};
+
 const made = new Map();
 
-// mode is 'light' or 'dark'; theme is a key of THEME_RAMPS
-export function makePalette(mode, theme = 'default') {
+// mode is 'light' or 'dark'; theme is a key of THEME_RAMPS, line a key of LINE_COLORS
+export function makePalette(mode, theme = 'default', line = 'ink') {
   const m = mode === 'dark' ? 'dark' : 'light';
   const t = THEME_RAMPS[theme] ? theme : 'default';
-  const name = `${m}-${t}`;
+  const l = LINE_COLORS[line] ? line : 'ink';
+  const name = `${m}-${t}-${l}`;
   if (!made.has(name)) {
     const p = { ...BASE[m], ...THEME_RAMPS[t][m], name };
+    [p.ink, p.inkText] = LINE_COLORS[l][m];
     p.lip = p.ramp.map((c) => shade(c, p.lipShade));
     p.confetti = [p.accent, p.ramp[3], p.ramp[2], p.ramp[4], '#FFC24D'];
     made.set(name, p);
@@ -155,6 +165,7 @@ export class Renderer {
     this.hint = null;
     this.hintIds = new Set();
     this.hintGhost = false;
+    this.hintSticky = false;
     this.hintT0 = 0;
     this.w = 0; this.h = 0; this.cell = 0; this.ox = 0; this.oy = 0; this.dpr = 1;
     this.atlas = null;
@@ -393,9 +404,11 @@ export class Renderer {
     this.kick();
   }
 
-  setHint(path, ghost = false) {
+  // ghost: a dot runs along the hint. sticky: the hint stays up while a chain is being drawn.
+  setHint(path, ghost = false, sticky = false) {
     this.hint = path && path.length ? path.map((p) => p.slice()) : null;
     this.hintGhost = ghost;
+    this.hintSticky = sticky && !!this.hint;
     this.hintT0 = performance.now();
     this.hintIds = new Set();
     if (this.hint) {
@@ -651,7 +664,7 @@ export class Renderer {
     const pulse = this.hint ? Math.sin(Math.max(0, now - this.hintT0) / 240) : 0;
     for (const sp of this.sprites.values()) this._tile(sp, P, A, pulse);
 
-    if (this.hint && !this.path.length) this._hint(P, now, pulse);
+    if (this.hint && (!this.path.length || this.hintSticky)) this._hint(P, now, pulse);
     if (this.path.length) this._chain(P);
     ctx.restore();
 
@@ -701,7 +714,7 @@ export class Renderer {
 
   _tile(sp, P, A, pulse) {
     const { ctx, cell, ox, oy } = this;
-    const hinted = this.hintIds.has(sp.id) && !this.path.length;
+    const hinted = this.hintIds.has(sp.id) && (!this.path.length || this.hintSticky);
     const k = sp.s * (hinted ? 1 + 0.035 * pulse : 1);
     if (k < 0.02 || sp.a <= 0.01) return;
     const S = cell * FACE;
@@ -809,7 +822,16 @@ export class Renderer {
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
 
-    if (this.hintGhost && pts.length > 1) {
+    if (this.hintSticky) { // where the chain starts
+      ctx.fillStyle = P.accent;
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.arc(pts[0].x, pts[0].y, cell * 0.09, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    if (this.hintGhost && pts.length > 1 && !this.path.length) {
       const seg = 380;
       const travel = (pts.length - 1) * seg;
       // a frame's timestamp can be a hair earlier than the moment the hint was set
