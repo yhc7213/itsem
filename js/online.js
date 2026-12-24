@@ -2,9 +2,8 @@
 // With no address set, the game simply has no online ranking and nothing here is called.
 import * as Core from './core.js';
 
-// The address of the ranking server once it is deployed (server/README.md),
-// for example 'https://itsem-rank.<account>.workers.dev'. Empty: no online ranking.
-export const API = '';
+// The address of the ranking server (server/README.md). Empty: no online ranking.
+export const API = 'https://itsem-rank.yhc7213.workers.dev';
 
 const K = { player: 'itsem.player', outbox: 'itsem.outbox', api: 'itsem.api' };
 const OUTBOX_MAX = 8;

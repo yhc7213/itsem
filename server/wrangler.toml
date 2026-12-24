@@ -10,5 +10,5 @@ ORIGINS = "https://yhc7213.github.io"
 [[d1_databases]]
 binding = "DB"
 database_name = "itsem"
-# Replace with the id printed by:  npx wrangler d1 create itsem
-database_id = "00000000-0000-0000-0000-000000000000"
+# The id printed by:  npx wrangler d1 create itsem
+database_id = "74917fae-9e96-42e1-8e4a-df63de14e5de"
