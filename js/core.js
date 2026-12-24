@@ -20,6 +20,9 @@ export const RULES = {
   streakLen: 4,   // a chain this long keeps the streak going
   startSwaps: 2,
   maxSwaps: 3,
+  itemCap: 3,     // each item can be used this many times in one game
+  itemTurns: 3,   // turns added by the turn item
+  contMoves: 5,   // turns handed out when a finished game is continued
 };
 
 const DIRS = [[-1, 0], [0, 1], [1, 0], [0, -1], [-1, 1], [1, 1], [1, -1], [-1, -1]];
@@ -105,6 +108,86 @@ function newMission(state, rng, exclude) {
   const d = MISSION_DEFS[type];
   state.missionSeq += 1;
   return { type, goal: d.goal(tier), prog: 0, reward: d.reward };
+}
+
+// ---------- stages ----------
+// A stage is a short game with its own goals and a fixed number of turns.
+// Stage n is the same for everyone: what it asks for comes from a seed made of its number.
+
+// goal types and the block of five stages (tier) in which each first shows up
+const STAGE_GOALS = [['score', 0], ['tiles', 0], ['long5', 1], ['six', 1], ['streak', 2], ['stone', 3], ['long6', 4], ['star', 5]];
+
+// What a 12-turn stage asks for, as [easy, hard] amounts: `lo` at level 1, `hi` at level 12.
+// Measured with tools/stages.mjs (turns handed back for long chains are part of it):
+// easy is what a player who takes the first chain they see reaches about 85% of the time,
+// hard is what a player who compares a few chains reaches about 40% of the time.
+const STAGE_AMOUNT = {
+  score: { lo: [3000, 14000], hi: [3300, 11000], step: 100 },
+  tiles: { lo: [55, 125], hi: [55, 103], step: 1 },
+  long5: { lo: [3, 12], hi: [3, 9], step: 1 },
+  long6: { lo: [1, 4], hi: [1, 3], step: 1 },
+  six: { lo: [3, 12], hi: [9, 20], step: 1 },
+  stone: { lo: [5, 9], hi: [7, 17], step: 1 },
+  streak: { lo: [3, 12], hi: [4, 12], step: 1 },
+  star: { lo: [1, 4], hi: [1, 3], step: 1 },
+};
+
+// the first four stages are a warm-up: a fraction of the easy amount
+const STAGE_INTRO = [0.5, 0.65, 0.8, 0.9];
+
+export const STAGE_STARS = [4, 9]; // turns left for two and for three stars
+
+// 0 at the first stage, rising toward 1 and never quite stopping
+export function stagePressure(n) {
+  const t = Math.max(0, n - 1);
+  const ease = Math.min(1, 0.5 + t / 20); // the first ten stages climb a little more gently
+  return Math.min(1, ease * 0.9 * (1 - Math.exp(-t / 28)) + t / 2000);
+}
+
+export function stageConfig(n) {
+  const num = Math.max(1, Math.floor(n) || 1);
+  const t = num - 1;
+  const tier = Math.floor(t / 5);
+  const level = Math.min(12, 1 + tier);
+  const finale = num % 5 === 0; // every fifth stage asks for two things at once
+  let types;
+  if (num <= 4) types = [['score'], ['tiles'], ['score'], ['tiles']][num - 1];
+  else {
+    // each block of five shuffles the goals it may use, so a block never asks for the same thing twice in a row
+    const rng = makeRng(hashString(`itsem:stages:${tier}`));
+    const pool = STAGE_GOALS.filter(([, at]) => tier >= at).map(([type]) => type);
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const k = t % 5;
+    types = finale ? [pool[4 % pool.length], pool[5 % pool.length]] : [pool[k % pool.length]];
+  }
+  const turns = finale ? 14 : 12;
+  const p = Math.max(0, stagePressure(num) - (types.length > 1 ? 0.18 : 0));
+  const lv = (level - 1) / 11;
+  const goals = types.map((type) => {
+    const a = STAGE_AMOUNT[type];
+    const easy = a.lo[0] + (a.hi[0] - a.lo[0]) * lv;
+    const hard = a.lo[1] + (a.hi[1] - a.lo[1]) * lv;
+    const raw = (easy + (hard - easy) * p) * (turns / 12) * (STAGE_INTRO[num - 1] || 1);
+    return { type, goal: Math.max(a.step, Math.round(raw / a.step) * a.step) };
+  });
+  const stone = goals.find((g) => g.type === 'stone');
+  return { n: num, level, turns, goals, stones: stone ? Math.min(RULES.maxStones, stone.goal) : 0 };
+}
+
+export function stageStars(movesLeft) {
+  return movesLeft >= STAGE_STARS[1] ? 3 : movesLeft >= STAGE_STARS[0] ? 2 : 1;
+}
+
+// A stage is won the moment every goal is met.
+function checkStage(state) {
+  if (state.mode !== 'stage' || state.won || !state.missions.every((m) => m.done)) return false;
+  state.won = true;
+  state.over = true;
+  state.stars = stageStars(state.moves);
+  return true;
 }
 
 // ---------- helpers ----------
@@ -263,7 +346,9 @@ function ensureSolvable(state, rng) {
   }
 }
 
-export function newGame({ mode = 'classic', seed, dayKey = null }) {
+// `config` replaces the stage's own definition; the tuning tool and the tests use it.
+export function newGame({ mode = 'classic', seed, dayKey = null, stage = 0, config = null }) {
+  const cfg = mode === 'stage' ? (config || stageConfig(stage)) : null;
   const state = {
     v: 2,
     mode,
@@ -286,12 +371,31 @@ export function newGame({ mode = 'classic', seed, dayKey = null }) {
     missionsDone: 0,
     nextId: 1,
     over: false,
+    used: { hammer: 0, shuffle: 0, turns: 0 },
+    cont: 0,
   };
+  if (cfg) {
+    state.stage = cfg.n;
+    state.level = cfg.level;
+    state.moves = cfg.turns;
+    state.won = false;
+    state.stars = 0;
+  }
   const rng = makeRng(state.rngState);
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) state.board[r][c] = randomTile(state, rng, false);
+  if (cfg) {
+    for (let placed = 0; placed < cfg.stones;) {
+      const r = Math.floor(rng() * ROWS);
+      const c = Math.floor(rng() * COLS);
+      if (state.board[r][c].k === STONE) continue;
+      state.board[r][c] = { id: state.nextId++, v: 0, k: STONE };
+      placed += 1;
+    }
+  }
   state.target = pickTarget(state, rng, 0);
   state.next = pickTarget(state, rng, state.target);
-  for (let i = 0; i < 3; i++) state.missions.push(newMission(state, rng, state.missions.map((m) => m.type)));
+  if (cfg) state.missions = cfg.goals.map((g) => ({ type: g.type, goal: g.goal, prog: 0, reward: 0, done: false }));
+  else for (let i = 0; i < 3; i++) state.missions.push(newMission(state, rng, state.missions.map((m) => m.type)));
   ensureSolvable(state, rng);
   state.rngState = rng.state();
   return state;
@@ -300,6 +404,9 @@ export function newGame({ mode = 'classic', seed, dayKey = null }) {
 // Brings a game saved by the first version up to date; anything unknown comes back as null.
 export function migrate(state) {
   if (!state || typeof state !== 'object') return null;
+  // games saved before items existed
+  if (!state.used || typeof state.used !== 'object') state.used = { hammer: 0, shuffle: 0, turns: 0 };
+  if (typeof state.cont !== 'number') state.cont = 0;
   if (state.v === 2) return state;
   if (state.v !== 1) return null;
   const rng = makeRng(state.rngState);
@@ -340,6 +447,33 @@ export function validatePath(state, path) {
     if (i > 0 && !adjacent(path[i - 1], path[i])) return false;
   }
   return pathSum(state.board, path) === state.target;
+}
+
+// Tiles drop into the gaps and new ones fill each column from the top.
+function collapse(state, rng) {
+  const board = state.board;
+  const falls = [];
+  const spawns = [];
+  for (let c = 0; c < COLS; c++) {
+    let write = ROWS - 1;
+    for (let r = ROWS - 1; r >= 0; r--) {
+      const t = board[r][c];
+      if (!t) continue;
+      if (r !== write) {
+        board[write][c] = t;
+        board[r][c] = null;
+        falls.push({ id: t.id, c, fromR: r, toR: write });
+      }
+      write--;
+    }
+    const n = write + 1;
+    for (let r = write; r >= 0; r--) {
+      const tile = randomTile(state, rng, true);
+      board[r][c] = tile;
+      spawns.push({ tile, c, fromR: r - n, toR: r });
+    }
+  }
+  return { falls, spawns };
 }
 
 // Applies a valid chain and returns everything the screen needs to animate it.
@@ -387,32 +521,13 @@ export function applyPath(state, path) {
   state.score += gained;
   state.clears += 1;
   state.bestChain = Math.max(state.bestChain, len);
-  const newLevel = 1 + Math.floor(state.clears / RULES.clearsPerLevel);
+  const staged = state.mode === 'stage'; // a stage keeps its level, and its goals are not replaced
+  const newLevel = staged ? state.level : 1 + Math.floor(state.clears / RULES.clearsPerLevel);
   const levelUp = newLevel > state.level;
   state.level = newLevel;
   if (levelUp) state.swaps = Math.min(RULES.maxSwaps, state.swaps + 1);
 
-  const falls = [];
-  const spawns = [];
-  for (let c = 0; c < COLS; c++) {
-    let write = ROWS - 1;
-    for (let r = ROWS - 1; r >= 0; r--) {
-      const t = board[r][c];
-      if (!t) continue;
-      if (r !== write) {
-        board[write][c] = t;
-        board[r][c] = null;
-        falls.push({ id: t.id, c, fromR: r, toR: write });
-      }
-      write--;
-    }
-    const n = write + 1;
-    for (let r = write; r >= 0; r--) {
-      const tile = randomTile(state, rng, true);
-      board[r][c] = tile;
-      spawns.push({ tile, c, fromR: r - n, toR: r });
-    }
-  }
+  const { falls, spawns } = collapse(state, rng);
 
   state.target = state.next;
   state.next = pickTarget(state, rng, state.target);
@@ -423,6 +538,7 @@ export function applyPath(state, path) {
   const completed = [];
   let reward = 0;
   state.missions.forEach((m, slot) => {
+    if (m.done) return;
     if (m.type === 'long5') m.prog += len >= 5 ? 1 : 0;
     else if (m.type === 'long6') m.prog += len >= 6 ? 1 : 0;
     else if (m.type === 'long7') m.prog += len >= 7 ? 1 : 0;
@@ -432,9 +548,13 @@ export function applyPath(state, path) {
     else if (m.type === 'star') m.prog += stars;
     else if (m.type === 'streak') m.prog = len >= RULES.streakLen ? m.prog + 1 : 0;
     else if (m.type === 'score') m.prog += gained;
-    if (m.prog >= m.goal) completed.push({ slot, mission: { ...m, prog: m.goal } });
+    if (m.prog >= m.goal) {
+      if (staged) { m.done = true; m.prog = m.goal; }
+      completed.push({ slot, mission: { ...m, prog: m.goal } });
+    }
   });
   for (const c of completed) {
+    if (staged) continue;
     reward += c.mission.reward;
     state.missionsDone += 1;
     c.next = newMission(state, rng, state.missions.map((m) => m.type));
@@ -444,6 +564,7 @@ export function applyPath(state, path) {
   const bonus = levelUp ? RULES.levelBonus : 0;
   state.moves = Math.min(RULES.maxMoves, state.moves - 1 + refund + bonus + reward);
   state.over = state.moves <= 0;
+  const won = checkStage(state);
   const fix = state.over ? null : ensureSolvable(state, rng);
   if (fix && fix.retargeted && state.next === state.target) state.next = pickTarget(state, rng, state.target);
   state.rngState = rng.state();
@@ -454,8 +575,94 @@ export function applyPath(state, path) {
     moves: state.moves, score: state.score,
     removed, broken, wild, falls, spawns,
     levelUp, level: state.level, target: state.target, next: state.next,
-    fix, over: state.over,
+    fix, over: state.over, won, stars: won ? state.stars : 0,
   };
+}
+
+// ---------- items ----------
+// Items work in stages and in endless games; the daily puzzle and challenges stay a level field.
+
+export const ITEM_KINDS = ['hammer', 'shuffle', 'turns'];
+
+export const itemsAllowed = (state) => state.mode === 'classic' || state.mode === 'stage';
+
+export function canUse(state, kind) {
+  if (!state || state.over || !itemsAllowed(state) || !ITEM_KINDS.includes(kind)) return false;
+  if (state.used[kind] >= RULES.itemCap) return false;
+  if (kind === 'turns' && state.moves >= RULES.maxMoves) return false;
+  return true;
+}
+
+// true once an item or a continue has touched this game: its score no longer compares with clean ones
+export const usedAny = (state) => state.cont + state.used.hammer + state.used.shuffle + state.used.turns > 0;
+
+function afterItem(state, rng) {
+  const fix = ensureSolvable(state, rng);
+  if (fix && fix.retargeted && state.next === state.target) state.next = pickTarget(state, rng, state.target);
+  state.rngState = rng.state();
+  return fix;
+}
+
+// Breaks one tile of any kind. Costs no turn and leaves the streak alone.
+export function useHammer(state, r, c) {
+  if (!canUse(state, 'hammer')) return null;
+  if (!(r >= 0 && c >= 0 && r < ROWS && c < COLS)) return null;
+  const tile = state.board[r][c];
+  if (!tile) return null;
+  const rng = makeRng(state.rngState);
+  state.board[r][c] = null;
+  state.used.hammer += 1;
+  const { falls, spawns } = collapse(state, rng);
+  // in a stage the broken tile counts toward the goals it fits
+  const completed = [];
+  if (state.mode === 'stage') {
+    state.missions.forEach((m, slot) => {
+      if (m.done) return;
+      if (m.type === 'tiles') m.prog += 1;
+      else if (m.type === 'six' && tile.k === NUM && tile.v === MAX_V) m.prog += 1;
+      else if (m.type === 'stone' && tile.k === STONE) m.prog += 1;
+      if (m.prog >= m.goal) { m.done = true; m.prog = m.goal; completed.push({ slot, mission: { ...m } }); }
+    });
+  }
+  const won = checkStage(state);
+  const fix = won ? null : afterItem(state, rng);
+  if (won) state.rngState = rng.state();
+  return {
+    removed: [{ r, c, tile }], falls, spawns, fix, completed, won, stars: won ? state.stars : 0,
+    target: state.target, next: state.next,
+  };
+}
+
+export function useShuffle(state) {
+  if (!canUse(state, 'shuffle')) return null;
+  const rng = makeRng(state.rngState);
+  shuffleBoard(state.board, rng);
+  state.used.shuffle += 1;
+  const fix = afterItem(state, rng);
+  return { fix, target: state.target, next: state.next };
+}
+
+export function useTurns(state) {
+  if (!canUse(state, 'turns')) return null;
+  const before = state.moves;
+  state.moves = Math.min(RULES.maxMoves, state.moves + RULES.itemTurns);
+  state.used.turns += 1;
+  return { moves: state.moves, gain: state.moves - before };
+}
+
+// One second wind per game, once the turns have run out.
+export function canContinue(state) {
+  return !!state && state.over && !state.won && itemsAllowed(state) && !state.cont;
+}
+
+export function continueGame(state) {
+  if (!canContinue(state)) return null;
+  const rng = makeRng(state.rngState);
+  state.over = false;
+  state.cont = 1;
+  state.moves = RULES.contMoves;
+  const fix = afterItem(state, rng);
+  return { moves: state.moves, fix, target: state.target, next: state.next };
 }
 
 export function todayKey(d = new Date()) {

@@ -18,16 +18,10 @@ function shade(hex, amt) {
   return `rgb(${ch((n >> 16) & 255)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
 }
 
-function palette(p) {
-  p.lip = p.ramp.map((c) => shade(c, p.lipShade));
-  return p;
-}
-
-export const PALETTES = {
-  light: palette({
-    name: 'light',
-    ramp: ['#DCF3E6', '#A9E4D1', '#77CCDD', '#5E9FE8', '#6C73E0', '#4B3FA8'],
-    rampText: ['#14403A', '#0F3F3B', '#0B3442', '#FFFFFF', '#FFFFFF', '#FFFFFF'],
+// Everything except the six tile colours is shared by all tile themes.
+const BASE = {
+  light: {
+    dark: false,
     lipShade: -0.2,
     gloss: 0.3,
     tray: 'rgba(255,255,255,0.66)',
@@ -45,12 +39,9 @@ export const PALETTES = {
     stoneLip: '#B3AD9F',
     stoneMark: '#A9A294',
     float: '#1D2433',
-    confetti: ['#FF6A47', '#5E9FE8', '#77CCDD', '#6C73E0', '#FFC24D'],
-  }),
-  dark: palette({
-    name: 'dark',
-    ramp: ['#21403B', '#1F5F58', '#1F7F92', '#3F7FD8', '#7C84F2', '#BBAEFF'],
-    rampText: ['#D8EFE9', '#E6F7F3', '#FFFFFF', '#FFFFFF', '#10122E', '#16123A'],
+  },
+  dark: {
+    dark: true,
     lipShade: -0.34,
     gloss: 0.12,
     tray: 'rgba(255,255,255,0.035)',
@@ -68,9 +59,51 @@ export const PALETTES = {
     stoneLip: '#171B24',
     stoneMark: '#3D4556',
     float: '#F1F3F6',
-    confetti: ['#FF7D5C', '#7C84F2', '#3F7FD8', '#BBAEFF', '#FFC24D'],
-  }),
+  },
 };
+
+// Tile themes: the colour of 1 through 6, and the colour of the digit on each.
+// Light screens run pale to deep; dark screens run deep to bright.
+export const THEME_RAMPS = {
+  default: {
+    light: { ramp: ['#DCF3E6', '#A9E4D1', '#77CCDD', '#5E9FE8', '#6C73E0', '#4B3FA8'], rampText: ['#14403A', '#0F3F3B', '#0B3442', '#FFFFFF', '#FFFFFF', '#FFFFFF'] },
+    dark: { ramp: ['#21403B', '#1F5F58', '#1F7F92', '#3F7FD8', '#7C84F2', '#BBAEFF'], rampText: ['#D8EFE9', '#E6F7F3', '#FFFFFF', '#FFFFFF', '#10122E', '#16123A'] },
+  },
+  forest: {
+    light: { ramp: ['#EEF5D6', '#CFE8A9', '#9DD67E', '#5DB075', '#2F8F6B', '#1F5E50'], rampText: ['#2C4012', '#27420F', '#17400F', '#FFFFFF', '#FFFFFF', '#FFFFFF'] },
+    dark: { ramp: ['#23372A', '#2A5238', '#2F7548', '#3F9A5E', '#74C485', '#BEEBB5'], rampText: ['#DDF0DF', '#E9F7EA', '#FFFFFF', '#FFFFFF', '#0F2A17', '#10301A'] },
+  },
+  sand: {
+    light: { ramp: ['#FBF3E0', '#F2E0B8', '#E3C58B', '#C99F5F', '#9C7440', '#5F4426'], rampText: ['#4A3716', '#463311', '#3D2B0C', '#FFFFFF', '#FFFFFF', '#FFFFFF'] },
+    dark: { ramp: ['#3A3022', '#55442C', '#775C36', '#A07C45', '#CFA868', '#F2DDAE'], rampText: ['#F0E6D2', '#F7EEDD', '#FFFFFF', '#FFFFFF', '#2E210D', '#33250F'] },
+  },
+  blossom: {
+    light: { ramp: ['#FFF0F3', '#FFD6E0', '#FFB3C7', '#F78FB0', '#D9609A', '#9C3B7D'], rampText: ['#5A2236', '#561C31', '#4E162B', '#FFFFFF', '#FFFFFF', '#FFFFFF'] },
+    dark: { ramp: ['#3D2530', '#5E2F45', '#86395E', '#B5497A', '#E478A4', '#FFC2D8'], rampText: ['#F5DCE6', '#FBE8EF', '#FFFFFF', '#FFFFFF', '#35101F', '#3A1223'] },
+  },
+  sea: {
+    light: { ramp: ['#E6F2F5', '#B8DDE6', '#7FBCCF', '#4A8FB0', '#2D6189', '#1B3558'], rampText: ['#143A46', '#103743', '#0A2F3B', '#FFFFFF', '#FFFFFF', '#FFFFFF'] },
+    dark: { ramp: ['#1C2C3A', '#1F4257', '#256080', '#3384AD', '#6DB4D6', '#BFE4F2'], rampText: ['#D9E8F0', '#E6F2F7', '#FFFFFF', '#FFFFFF', '#0C2532', '#0E2A38'] },
+  },
+};
+
+const made = new Map();
+
+// mode is 'light' or 'dark'; theme is a key of THEME_RAMPS
+export function makePalette(mode, theme = 'default') {
+  const m = mode === 'dark' ? 'dark' : 'light';
+  const t = THEME_RAMPS[theme] ? theme : 'default';
+  const name = `${m}-${t}`;
+  if (!made.has(name)) {
+    const p = { ...BASE[m], ...THEME_RAMPS[t][m], name };
+    p.lip = p.ramp.map((c) => shade(c, p.lipShade));
+    p.confetti = [p.accent, p.ramp[3], p.ramp[2], p.ramp[4], '#FFC24D'];
+    made.set(name, p);
+  }
+  return made.get(name);
+}
+
+export const PALETTES = { light: makePalette('light'), dark: makePalette('dark') };
 
 export const EASE = {
   outCubic: (t) => 1 - Math.pow(1 - t, 3),
@@ -486,7 +519,25 @@ export class Renderer {
       const sp = this._add(res.wild.tile, res.wild.c, res.wild.r, 0, 1);
       this.tween(sp, { s: 1 }, 280, { ease: EASE.outBack });
     }
+    await this._drop(res);
+  }
 
+  // The hammer: one tile cracks, then the column settles.
+  async playHammer(res) {
+    const it = res.removed[0];
+    const sp = this.sprites.get(it.tile.id);
+    if (sp) {
+      const p = this.center(sp.y, sp.x);
+      const color = this._colorOf(it.tile);
+      this.ring(p.x, p.y, this.cell * 0.2, this.cell * 1.1, this.palette.accent, 420, this.cell * 0.09);
+      this.burst(p.x, p.y, color, 14);
+      await this.tween(sp, { s: 0, a: 0 }, 170, { ease: EASE.inBack });
+      this.sprites.delete(sp.id);
+    }
+    await this._drop(res);
+  }
+
+  async _drop(res) {
     const land = (sp, dist) => {
       sp.sq = Math.min(0.17, 0.07 + 0.03 * dist);
       this.tween(sp, { sq: 0 }, 300, { ease: EASE.outBack });
@@ -640,7 +691,7 @@ export class Renderer {
       const y = Math.max(cell * 0.35, f.y - EASE.outCubic(k) * cell * 0.95);
       ctx.lineJoin = 'round';
       ctx.lineWidth = cell * 0.1;
-      ctx.strokeStyle = P.name === 'dark' ? 'rgba(15,19,26,0.85)' : 'rgba(255,255,255,0.9)';
+      ctx.strokeStyle = P.dark ? 'rgba(15,19,26,0.85)' : 'rgba(255,255,255,0.9)';
       ctx.strokeText(f.text, x, y);
       ctx.fillStyle = f.color;
       ctx.fillText(f.text, x, y);

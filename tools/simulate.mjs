@@ -1,6 +1,7 @@
 // Plays many games with three kinds of bot to check the difficulty curve.
 // Usage: node tools/simulate.mjs [games]
 import * as Core from '../js/core.js';
+import { earnFor } from '../js/meta.js';
 
 const GAMES = Number(process.argv[2] || 200);
 
@@ -21,7 +22,7 @@ const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
 const pct = (a, p) => [...a].sort((x, y) => x - y)[Math.floor(a.length * p)];
 
 for (const [name, bot] of Object.entries(bots)) {
-  const clears = [], scores = [], levels = [], lens = [], missions = [], streaks = [];
+  const clears = [], scores = [], levels = [], lens = [], missions = [], streaks = [], beads = [];
   let capped = 0;
   for (let g = 0; g < GAMES; g++) {
     const s = Core.newGame({ seed: 1000 + g });
@@ -39,6 +40,7 @@ for (const [name, bot] of Object.entries(bots)) {
     levels.push(s.level);
     missions.push(s.missionsDone);
     streaks.push(s.bestStreak);
+    beads.push(earnFor(s).total);
   }
   const hist = {};
   for (const l of lens) hist[Math.min(l, 7)] = (hist[Math.min(l, 7)] || 0) + 1;
@@ -47,6 +49,6 @@ for (const [name, bot] of Object.entries(bots)) {
   console.log(
     `${name.padEnd(7)} clears med ${median(clears)} (p10 ${pct(clears, 0.1)}, p90 ${pct(clears, 0.9)})` +
     ` | score med ${median(scores)} | level med ${median(levels)} | avg chain ${mean(lens).toFixed(2)}` +
-    ` | missions med ${median(missions)} | best streak med ${median(streaks)} | hit 600-move cap: ${capped}/${GAMES}`
+    ` | missions med ${median(missions)} | best streak med ${median(streaks)} | beads med ${median(beads)} | hit 600-move cap: ${capped}/${GAMES}`
   );
 }

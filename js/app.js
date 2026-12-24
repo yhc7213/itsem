@@ -1,7 +1,9 @@
 // app.js — screens, input, saving. Rules live in core.js, drawing in render.js.
 import * as Core from './core.js';
-import { Renderer, PALETTES } from './render.js';
+import { Renderer, makePalette, THEME_RAMPS } from './render.js';
 import { Sfx } from './audio.js';
+import * as Meta from './meta.js';
+import { Ads } from './ads.js';
 
 const $ = (s) => document.querySelector(s);
 
@@ -22,6 +24,7 @@ const K = {
   daily: 'itsem.daily',
   settings: 'itsem.settings',
   tut: 'itsem.tut',
+  wallet: 'itsem.wallet',
 };
 
 const RING = 276.46;
@@ -65,7 +68,10 @@ const MISSION_TEXT = {
 
 const PRAISE = { 5: '좋아요!', 6: '멋져요!', 7: '대단해요!' };
 
-const settings = Object.assign({ sound: true, haptic: true, theme: 'auto' }, store.get(K.settings, {}));
+const settings = Object.assign({ sound: true, haptic: true, theme: 'auto', name: '' }, store.get(K.settings, {}));
+settings.name = Meta.cleanName(settings.name);
+const wallet = Meta.loadWallet(store.get(K.wallet, null)); // beads, items and tile themes
+Ads.init();
 const sfx = new Sfx();
 const canvas = $('#board');
 const renderer = new Renderer(canvas, $('#chip'));
@@ -83,6 +89,24 @@ let scoreAnim = 0;
 let toastTimer = 0;
 let openSheetEl = null;
 let demoRun = 0;
+let duel = null;      // the challenge on offer or in play: { seed, score, name, code }
+let armed = false;    // the hammer is waiting for a tile
+let lastEarn = 0;     // beads paid for the game that just ended
+let doubled = false;
+
+const yesterdayKey = () => { const d = new Date(); d.setDate(d.getDate() - 1); return Core.todayKey(d); };
+const rivalName = () => (state && state.rival && state.rival.name) || '친구';
+const beadHtml = (n) => `<i class="bead"></i>${fmt(n)}`;
+
+function paintBeads(bump) {
+  for (const el of document.querySelectorAll('[data-beads]')) el.textContent = fmt(wallet.beads);
+  if (bump) replay($('#btn-shop'), 'bump');
+}
+
+function saveWallet() {
+  store.set(K.wallet, wallet);
+  paintBeads();
+}
 
 // ---------- settings ----------
 
@@ -94,8 +118,11 @@ function applySettings() {
   const dark = settings.theme === 'dark' || (settings.theme === 'auto' && !!darkQuery && darkQuery.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   $('#meta-theme').setAttribute('content', dark ? '#0F131A' : '#F4F1EA');
-  renderer.palette = PALETTES[dark ? 'dark' : 'light'];
+  renderer.palette = makePalette(dark ? 'dark' : 'light', wallet.theme);
   demo.palette = renderer.palette;
+  // progress bars and badges follow the tile theme
+  const ramp = renderer.palette.ramp;
+  for (let i = 1; i <= 3; i++) document.documentElement.style.setProperty(`--t${i}`, ramp[i]);
   renderer.draw();
   demo.draw();
   $('#set-sound').setAttribute('aria-checked', String(settings.sound));
@@ -132,6 +159,9 @@ function closeSheet() {
   $('#scrim').classList.remove('on');
 }
 
+// sheets that must be answered with one of their own buttons
+const STICKY = new Set(['sheet-over', 'sheet-cont']);
+
 function toast(text, ms = 2000) {
   const el = $('#toast');
   el.textContent = text;
@@ -163,8 +193,10 @@ function countUp(el, from, to, ms, done) {
 function playable(s) {
   return !!s && s.v === 2 && !s.over && Array.isArray(s.board) && s.board.length === Core.ROWS &&
     s.board.every((row) => Array.isArray(row) && row.length === Core.COLS && row.every((t) => t && typeof t.id === 'number')) &&
-    Array.isArray(s.missions) && s.missions.length === 3 &&
-    (s.mode === 'classic' || (s.mode === 'daily' && s.dayKey === Core.todayKey()));
+    Array.isArray(s.missions) && (s.missions.length === 3 || s.mode === 'stage') &&
+    (s.mode === 'classic' || (s.mode === 'daily' && s.dayKey === Core.todayKey()) ||
+      (s.mode === 'duel' && !!s.rival && typeof s.rival.score === 'number') ||
+      (s.mode === 'stage' && s.stage >= 1 && s.missions.length >= 1));
 }
 
 function loadSave(mode) {
@@ -184,30 +216,28 @@ function paintRank(best, nameEl, nextEl, fillEl) {
 }
 
 function refreshHome() {
-  const save = loadSave('classic');
-  $('#btn-play').textContent = save ? '이어하기' : '플레이';
-  $('#btn-new').hidden = !save;
+  paintBeads();
+  const stageSave = loadSave('stage');
+  const n = stageSave ? stageSave.stage : wallet.stage;
+  $('#play-label').textContent = stageSave ? `스테이지 ${n} 이어하기` : `스테이지 ${n}`;
+  $('#play-sub').textContent = goalText(stageSave ? stageSave.missions : Core.stageConfig(n).goals);
+  $('#btn-stages').textContent = wallet.stage > 1 ? `스테이지 목록 · 별 ${Meta.starTotal(wallet)}개` : '스테이지 목록';
   const best = store.get(K.best, 0);
+  $('#endless-sub').textContent = loadSave('classic') ? '하던 판 이어하기' : best > 0 ? `최고 ${fmt(best)}점` : '점수를 겨루는 판';
   $('#home-best').textContent = fmt(best);
   const r = paintRank(best, $('#rank-name'), $('#rank-next'), $('#rank-fill'));
   $('#rank-pill-name').textContent = r.name;
   const today = Core.todayKey();
   const d = new Date();
   const daily = store.get(K.daily, {});
-  const badge = $('#daily-badge');
-  if (loadSave('daily')) {
-    $('#daily-sub').textContent = `${d.getMonth() + 1}월 ${d.getDate()}일 · 하던 판이 남아 있어요`;
-    badge.textContent = '이어하기';
-    badge.classList.remove('done');
-  } else if (daily[today] != null) {
-    $('#daily-sub').textContent = `${d.getMonth() + 1}월 ${d.getDate()}일 · 다시 도전할 수 있어요`;
-    badge.textContent = `${fmt(daily[today])}점`;
-    badge.classList.add('done');
-  } else {
-    $('#daily-sub').textContent = `${d.getMonth() + 1}월 ${d.getDate()}일 · 모두 같은 판으로 겨뤄요`;
-    badge.textContent = '도전';
-    badge.classList.remove('done');
-  }
+  if (loadSave('daily')) $('#daily-sub').textContent = '하던 판 이어하기';
+  else if (daily[today] != null) $('#daily-sub').textContent = `오늘 ${fmt(daily[today])}점`;
+  else $('#daily-sub').textContent = `${d.getMonth() + 1}월 ${d.getDate()}일 · 모두 같은 판`;
+}
+
+// "타일 53개 지우기 · 5칸 이상 잇기 4번"
+function goalText(goals) {
+  return goals.map((g) => MISSION_TEXT[g.type].full(g.goal)).join(' · ');
 }
 
 // The home screen's board keeps solving itself, so the rule is clear before the first tap.
@@ -246,12 +276,14 @@ async function runDemo() {
 
 function goHome() {
   closeSheet();
+  disarm();
   cancelHint();
   path = [];
   renderer.setPath([], 'idle', 0);
   refreshHome();
   show('home');
   runDemo();
+  maybeAttend();
 }
 
 // ---------- HUD ----------
@@ -299,8 +331,11 @@ function setRing(sum, st) {
 }
 
 function setLevel() {
-  $('#mode-label').textContent = `${state.mode === 'daily' ? '오늘의 퍼즐' : '클래식'} · 레벨 ${state.level}`;
+  $('#mode-label').textContent = state.mode === 'duel' ? `도전 · ${rivalName()} ${fmt(state.rival.score)}점`
+    : state.mode === 'stage' ? `스테이지 ${state.stage}`
+      : `${state.mode === 'daily' ? '오늘의 퍼즐' : '끝없이'} · 레벨 ${state.level}`;
   const pips = $('#pips');
+  pips.classList.toggle('none', state.mode === 'stage'); // a stage has no levels inside it
   if (pips.children.length !== Core.RULES.clearsPerLevel) {
     pips.innerHTML = '';
     for (let i = 0; i < Core.RULES.clearsPerLevel; i++) pips.appendChild(document.createElement('i'));
@@ -337,23 +372,28 @@ for (let i = 0; i < 3; i++) {
     if (!m) return;
     sfx.unlock();
     sfx.tap();
-    toast(`${MISSION_TEXT[m.type].full(m.goal)} · 보상 +${m.reward}턴`, 2600);
+    toast(state.mode === 'stage' ? `목표 · ${MISSION_TEXT[m.type].full(m.goal)}` : `${MISSION_TEXT[m.type].full(m.goal)} · 보상 +${m.reward}턴`, 2600);
   });
   $('#missions').appendChild(el);
   missionEls.push(el);
 }
 
 function paintMission(el, m, done) {
+  const staged = state.mode === 'stage';
   el.querySelector('.m-name').textContent = MISSION_TEXT[m.type].short;
-  el.querySelector('.m-count').textContent = done ? `+${m.reward}턴`
-    : m.type === 'score' ? `${Math.floor((100 * m.prog) / m.goal)}%` : `${m.prog}/${m.goal}`;
+  el.querySelector('.m-count').textContent = staged ? (done || m.done ? '완료' : `${fmt(m.prog)}/${fmt(m.goal)}`)
+    : done ? `+${m.reward}턴`
+      : m.type === 'score' ? `${Math.floor((100 * m.prog) / m.goal)}%` : `${m.prog}/${m.goal}`;
   el.querySelector('.m-bar b').style.width = `${Math.min(100, Math.round((100 * m.prog) / m.goal))}%`;
-  el.setAttribute('aria-label', `${MISSION_TEXT[m.type].full(m.goal)}, 보상 ${m.reward}턴`);
+  el.classList.toggle('met', staged && !!m.done);
+  el.setAttribute('aria-label', staged ? `목표, ${MISSION_TEXT[m.type].full(m.goal)}` : `${MISSION_TEXT[m.type].full(m.goal)}, 보상 ${m.reward}턴`);
 }
 
 // A finished mission flashes with its reward, then the next one slides into its slot.
 function setMissions(completed = []) {
   const done = new Map(completed.map((c) => [c.slot, c]));
+  $('#missions').dataset.n = String(state.missions.length); // a stage has one or two goals, the other modes three missions
+  missionEls.forEach((el, i) => { el.hidden = i >= state.missions.length; });
   state.missions.forEach((m, i) => {
     const el = missionEls[i];
     const c = done.get(i);
@@ -378,12 +418,147 @@ function refreshHud() {
   setStreak(false);
   setSwaps();
   setMissions();
+  setBag();
 }
 
 function banner(main, sub) {
   $('#banner-main').textContent = main;
   $('#banner-sub').textContent = sub;
   replay($('#banner'), 'show');
+}
+
+// ---------- items ----------
+
+const ICONS = {
+  hammer: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 4.5l6 6-2.6 2.6-6-6z" /><path d="M12.2 9.2l-7.7 7.7a1.8 1.8 0 0 0 2.6 2.6l7.7-7.7" /></svg>',
+  shuffle: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h2.5c4.5 0 6.5 10 11 10H20" /><path d="M4 17h2.5c1.6 0 2.9-1.3 4-3M13.5 10c1.1-1.7 2.4-3 4-3H20" /><path d="M17.5 4.5L20 7l-2.5 2.5M17.5 14.5L20 17l-2.5 2.5" /></svg>',
+  turns: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2" /><path d="M12 8.4v7.2M8.4 12h7.2" /></svg>',
+};
+
+function itemRow(kind) {
+  const el = document.createElement('button');
+  el.className = 'item-row';
+  el.innerHTML = `<span class="item-ic">${ICONS[kind]}</span>` +
+    `<span class="item-text"><b>${Meta.ITEMS[kind].name}</b><span>${Meta.ITEMS[kind].desc}</span></span><span class="item-act"></span>`;
+  return el;
+}
+
+const itemEls = {};
+for (const kind of Core.ITEM_KINDS) {
+  const el = itemRow(kind);
+  el.addEventListener('click', () => { sfx.unlock(); useItem(kind); });
+  $('#item-list').appendChild(el);
+  itemEls[kind] = el;
+}
+
+// The bag in the corner: how many items are in hand, and a nudge when turns are nearly gone.
+function setBag() {
+  const b = $('#btn-items');
+  const on = !!state && Core.itemsAllowed(state);
+  const n = wallet.inv.hammer + wallet.inv.shuffle + wallet.inv.turns;
+  b.classList.toggle('off', !on);
+  $('#bag-count').textContent = n > 0 ? String(n) : '';
+  b.classList.toggle('nudge', on && !state.over && state.moves <= 2 && n > 0 && Core.ITEM_KINDS.some((k) => Core.canUse(state, k)));
+}
+
+function paintItems() {
+  for (const kind of Core.ITEM_KINDS) {
+    const el = itemEls[kind];
+    const act = el.querySelector('.item-act');
+    act.className = 'item-act';
+    let off = true;
+    if (state.used[kind] >= Core.RULES.itemCap) { act.textContent = '이 판에서 다 썼어요'; act.classList.add('plain'); }
+    else if (kind === 'turns' && state.moves >= Core.RULES.maxMoves) { act.textContent = '턴이 가득 찼어요'; act.classList.add('plain'); }
+    else if (wallet.inv[kind] > 0) { act.textContent = `쓰기 · ${wallet.inv[kind]}개`; act.classList.add('go'); off = false; }
+    else {
+      act.innerHTML = beadHtml(Meta.PRICES[kind]);
+      act.classList.toggle('poor', wallet.beads < Meta.PRICES[kind]);
+      off = false;
+    }
+    el.classList.toggle('is-off', off);
+  }
+}
+
+function disarm() {
+  armed = false;
+  $('#board-wrap').classList.remove('aim');
+  $('#aim').hidden = true;
+}
+
+function arm(on) {
+  if (!on) { disarm(); idle(); return; }
+  armed = true;
+  cancelHint();
+  $('#missions').hidden = true;
+  $('#coach').hidden = true;
+  $('#aim').hidden = false;
+  $('#board-wrap').classList.add('aim');
+}
+
+const boughtNote = (kind, how) => {
+  if (how === 'bought') toast(`구슬 ${fmt(Meta.PRICES[kind])}개로 ${Meta.ITEMS[kind].name} 아이템을 샀어요`, 2400);
+};
+
+async function useItem(kind) {
+  if (locked || !state || state.over) return;
+  if (!Core.canUse(state, kind)) { sfx.bad(); return; }
+  if (wallet.inv[kind] <= 0 && wallet.beads < Meta.PRICES[kind]) {
+    sfx.bad();
+    toast(`구슬이 ${fmt(Meta.PRICES[kind] - wallet.beads)}개 모자라요`);
+    return;
+  }
+  closeSheet();
+  if (kind === 'hammer') { sfx.tap(); arm(true); return; } // paid for when a tile is picked
+  const how = Meta.takeItem(wallet, kind);
+  if (!how) return;
+  cancelHint();
+  if (kind === 'shuffle') {
+    const res = Core.useShuffle(state);
+    saveWallet();
+    persist();
+    locked = true;
+    sfx.shuffle();
+    sfx.vibrate(20);
+    await renderer.reconcile(state.board);
+    if (res) setTarget(false);
+    locked = false;
+  } else {
+    const res = Core.useTurns(state);
+    saveWallet();
+    persist();
+    sfx.refund();
+    sfx.vibrate(16);
+    if (res) setMoves(res.moves, res.gain);
+  }
+  boughtNote(kind, how);
+  setBag();
+  idle();
+}
+
+async function hammerAt(r, c) {
+  if (!Core.canUse(state, 'hammer')) { arm(false); return; }
+  const how = Meta.takeItem(wallet, 'hammer');
+  if (!how) { arm(false); return; }
+  const res = Core.useHammer(state, r, c);
+  if (!res) { // nothing was broken, so hand the item back
+    if (how === 'inv') wallet.inv.hammer += 1; else wallet.beads += Meta.PRICES.hammer;
+    return;
+  }
+  disarm();
+  locked = true;
+  saveWallet();
+  persist();
+  sfx.hammer();
+  sfx.vibrate([30, 20, 40]);
+  if (res.completed.length) { sfx.mission(); setMissions(res.completed); } else setMissions();
+  await renderer.playHammer(res);
+  sfx.land();
+  if (res.won) { finish(); return; }
+  if (res.fix) await settle(res.fix);
+  boughtNote('hammer', how);
+  locked = false;
+  setBag();
+  idle();
 }
 
 // ---------- hints and first-game coaching ----------
@@ -437,6 +612,7 @@ function persist() {
 
 function enterGame() {
   closeSheet();
+  disarm();
   demoRun += 1;
   show('game');
   locked = false;
@@ -446,17 +622,26 @@ function enterGame() {
   refreshHud();
   persist();
   idle();
+  if (state.mode === 'stage' && state.clears === 0) {
+    setTimeout(() => { if (state && state.mode === 'stage' && state.clears === 0) banner(`스테이지 ${state.stage}`, goalText(state.missions)); }, 500);
+  }
 }
 
-function startGame(mode) {
+function startGame(mode, stage = 0) {
   const dayKey = Core.todayKey();
   let seed;
-  if (mode === 'daily') seed = Core.dailySeed(dayKey);
+  if (mode === 'duel') {
+    // a rematch reuses the challenge that was just played
+    if (!duel && state && state.mode === 'duel') duel = { seed: state.seed, ...state.rival };
+    if (!duel) { goHome(); return; }
+    seed = duel.seed;
+  } else if (mode === 'daily') seed = Core.dailySeed(dayKey);
   else {
     try { seed = crypto.getRandomValues(new Uint32Array(1))[0]; }
     catch { seed = Math.floor(Math.random() * 4294967296); }
   }
-  state = Core.newGame({ mode, seed, dayKey: mode === 'daily' ? dayKey : null });
+  state = Core.newGame({ mode, seed, dayKey: mode === 'daily' ? dayKey : null, stage });
+  if (mode === 'duel') state.rival = { name: duel.name, score: duel.score, code: duel.code };
   enterGame();
 }
 
@@ -531,6 +716,13 @@ canvas.addEventListener('pointerdown', (e) => {
   if (locked || !state || state.over || activePointer !== null) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   e.preventDefault();
+  if (armed) { // the hammer takes whatever tile is under the finger, gaps included
+    const pt = localPoint(e);
+    const c = Math.floor((pt.x - renderer.ox) / renderer.cell);
+    const r = Math.floor((pt.y - renderer.oy) / renderer.cell);
+    if (r >= 0 && c >= 0 && r < Core.ROWS && c < Core.COLS) hammerAt(r, c);
+    return;
+  }
   activePointer = e.pointerId;
   try { canvas.setPointerCapture(e.pointerId); } catch { /* older browsers */ }
   cancelHint();
@@ -619,7 +811,15 @@ async function play(chain) {
     sfx.level();
     toast(`레벨 ${res.level} · 턴 +${res.bonus} · 바꾸기 +1`);
   }
-  if (res.over) { finish(); return; }
+  if (state.mode === 'duel' && !state.passed && state.score > state.rival.score) {
+    state.passed = true;
+    persist();
+    sfx.win();
+    toast(`${rivalName()}의 점수를 넘었어요!`, 2400);
+  }
+  setBag();
+  if (res.won) { finish(); return; }
+  if (res.over) { gameOver(); return; }
   if (res.fix) await settle(res.fix);
   locked = false;
   idle();
@@ -649,45 +849,143 @@ async function swap() {
   idle();
 }
 
-function finish() {
+// Out of turns: offer one second wind when the player can pay for it, otherwise wrap up.
+function gameOver() {
   locked = true;
+  disarm();
   cancelHint();
   coach('');
   store.del(K.save(state.mode));
-  sfx.over();
+  const canBuy = wallet.beads >= Meta.PRICES.cont;
+  if (!Core.canContinue(state) || (!canBuy && !Ads.ready)) { finish(); return; }
+  $('#cont-score').textContent = fmt(state.score);
+  $('#cont-price').textContent = fmt(Meta.PRICES.cont);
+  $('#cont-buy').classList.toggle('poor', !canBuy);
+  $('#cont-ad').hidden = !Ads.ready;
+  sfx.bad();
+  setTimeout(() => openSheet('#sheet-cont'), 450);
+}
+
+async function resume() {
+  const res = Core.continueGame(state);
+  if (!res) return;
+  closeSheet();
+  persist();
+  sfx.level();
+  sfx.vibrate([20, 30, 40]);
+  setMoves(res.moves, res.moves);
+  setBag();
+  if (res.fix) await settle(res.fix);
+  locked = false;
+  idle();
+}
+
+function finish() {
+  locked = true;
+  disarm();
+  cancelHint();
+  coach('');
+  store.del(K.save(state.mode));
+  const staged = state.mode === 'stage';
+  if (!(staged && state.won)) sfx.over();
   sfx.vibrate([40, 60, 40, 60, 80]);
 
-  let best;
-  let isBest;
+  // beads: the game itself, then whatever this result adds on top (a stage pays for being cleared instead)
+  const earn = Meta.earnFor(state);
+  let lines = staged ? [] : [`점수 ${fmt(earn.score)}`];
+  if (!staged && earn.missions) lines.push(`미션 ${earn.missions}`);
+  let beads = staged ? 0 : earn.total;
+
+  let isBest = false;
   let before = null;
   let after = null;
-  if (state.mode === 'daily') {
+  let won = false;
+  let title = '게임 끝';
+  let stars = 0;
+  if (staged) {
+    $('#over-kicker').textContent = `스테이지 ${state.stage}`;
+    if (state.won) {
+      won = true;
+      stars = state.stars;
+      title = '목표 달성!';
+      const paid = Meta.clearStage(wallet, state.stage, stars);
+      beads = paid.beads;
+      lines = paid.lines;
+      $('#over-best').textContent = `턴 ${state.moves}개를 남겼어요`;
+    } else {
+      title = '턴이 모자랐어요';
+      $('#over-best').textContent = state.missions.filter((m) => !m.done)
+        .map((m) => `${MISSION_TEXT[m.type].short} ${fmt(m.prog)}/${fmt(m.goal)}`).join(' · ');
+    }
+  } else if (state.mode === 'daily') {
     const daily = store.get(K.daily, {});
     const prev = daily[state.dayKey];
     isBest = prev == null || state.score > prev;
-    best = isBest ? state.score : prev;
+    const best = isBest ? state.score : prev;
     daily[state.dayKey] = best;
     const keys = Object.keys(daily).sort();
     while (keys.length > 30) delete daily[keys.shift()];
     store.set(K.daily, daily);
+    if (prev == null) { beads += Meta.BONUS.dailyFirst; lines.push(`첫 도전 ${Meta.BONUS.dailyFirst}`); }
     $('#over-kicker').textContent = `오늘의 퍼즐 · ${state.dayKey}`;
     $('#over-best').textContent = `오늘 최고 ${fmt(best)}점`;
+  } else if (state.mode === 'duel') {
+    const diff = state.score - state.rival.score;
+    won = diff > 0;
+    title = won ? '이겼어요!' : diff === 0 ? '비겼어요' : '아쉽게 졌어요';
+    const code = state.rival.code;
+    if (won && code && !wallet.duels.includes(code)) { // the win bonus pays once per challenge
+      wallet.duels = [...wallet.duels, code].slice(-30);
+      beads += Meta.BONUS.duelWin;
+      lines.push(`승리 ${Meta.BONUS.duelWin}`);
+    }
+    $('#over-kicker').textContent = `도전 · ${rivalName()} ${fmt(state.rival.score)}점`;
+    $('#over-best').textContent = won ? `${fmt(diff)}점 차이로 이겼어요` : diff === 0 ? '점수가 똑같아요' : `${fmt(-diff)}점이 모자랐어요`;
   } else {
     const prev = store.get(K.best, 0);
     isBest = state.score > prev;
-    best = Math.max(prev, state.score);
+    const best = Math.max(prev, state.score);
     store.set(K.best, best);
     before = rankOf(prev);
     after = rankOf(best);
-    $('#over-kicker').textContent = '클래식';
+    let bonus = 0;
+    for (let i = before.i + 1; i <= after.i; i++) bonus += Meta.BONUS.rankUp * i;
+    if (bonus) { beads += bonus; lines.push(`등급 상승 ${bonus}`); }
+    $('#over-kicker').textContent = '끝없이';
     $('#over-best').textContent = `최고 점수 ${fmt(best)}점`;
   }
+  wallet.games += 1;
+  wallet.beads += beads;
+  saveWallet();
+  lastEarn = beads;
+  doubled = false;
+
+  $('#over-title').textContent = title;
   $('#over-badge').hidden = !isBest;
   $('#over-clears').textContent = String(state.clears);
   $('#over-chain').textContent = `${state.bestChain}칸`;
   $('#over-streak').textContent = `${state.bestStreak}번`;
-  $('#over-missions').textContent = `${state.missionsDone}개`;
+  $('#over-missions').textContent = staged ? `${state.missions.filter((m) => m.done).length}/${state.missions.length}` : `${state.missionsDone}개`;
+  $('#over-missions-label').textContent = staged ? '목표' : '미션';
   $('#over-score').textContent = '0';
+  $('#over-beads').textContent = `+${fmt(beads)}`;
+  $('#over-beads-sub').textContent = lines.join(' · ');
+  $('#over-beads').closest('.over-beads').hidden = beads <= 0;
+  $('#over-double').hidden = !Ads.ready || beads <= 0;
+  const starEls = [...$('#over-stars').children];
+  $('#over-stars').hidden = !(staged && state.won);
+  starEls.forEach((el) => el.classList.remove('on'));
+  if (staged) {
+    // a cleared stage leads on to the next one; a failed one is tried again
+    $('#over-again').textContent = state.won ? '다음 스테이지' : '다시 도전';
+    $('#over-share').textContent = '다시 하기';
+    $('#over-share').hidden = !state.won;
+  } else {
+    $('#over-again').textContent = '다시 하기';
+    $('#over-share').hidden = false;
+    // a game played without items can be sent on as a challenge
+    $('#over-share').textContent = Core.usedAny(state) ? '결과 공유' : '도전장 보내기';
+  }
 
   // the rank bar starts where it stood before this game and grows once the sheet is up
   const rankBox = $('#over-rank');
@@ -701,10 +999,18 @@ function finish() {
   }
 
   const final = state.score;
-  renderer.drain();
+  if (staged && state.won) {
+    renderer.confetti(renderer.w / 2, renderer.h * 0.45, 60);
+    replay($('#board-wrap'), 'thump');
+  } else renderer.drain();
   setTimeout(() => {
     openSheet('#sheet-over');
+    starEls.forEach((el, i) => {
+      if (i < stars) setTimeout(() => { el.classList.add('on'); sfx.coin(1); }, 350 + i * 260);
+    });
     countUp($('#over-score'), 0, final, 900);
+    setTimeout(() => { if (beads > 0) { sfx.coin(4); replay($('#over-beads').parentElement, 'bump'); } }, 950);
+    if (won) sfx.win();
     if (after) {
       setTimeout(() => { $('#over-rank-fill').style.width = `${Math.max(4, Math.round(after.frac * 100))}%`; }, 350);
       if (after.i > before.i) setTimeout(() => { sfx.level(); sfx.vibrate([30, 40, 60]); }, 500);
@@ -713,19 +1019,152 @@ function finish() {
 }
 
 async function share() {
-  const title = state.mode === 'daily' ? `잇셈 오늘의 퍼즐 ${state.dayKey}` : '잇셈';
-  const text = `${title}\n${fmt(state.score)}점 · 가장 긴 연결 ${state.bestChain}칸 · 최고 연속 ${state.bestStreak}번 · 미션 ${state.missionsDone}개`;
-  const url = location.href.split('#')[0];
+  const base = location.origin + location.pathname;
+  const clean = !Core.usedAny(state);
+  let text;
+  let url = base;
+  if (clean) {
+    // the link carries the board's seed and this score, so a friend starts from the same board
+    url = `${base}?c=${Meta.encodeDuel({ seed: state.seed, score: state.score, name: settings.name })}`;
+    const from = settings.name ? `${settings.name}의 ` : '';
+    text = `${from}잇셈 도전장 · ${fmt(state.score)}점\n같은 판에서 시작해 이 점수를 넘어 보세요`;
+  } else {
+    const title = state.mode === 'daily' ? `잇셈 오늘의 퍼즐 ${state.dayKey}` : '잇셈';
+    text = `${title}\n${fmt(state.score)}점 · 가장 긴 연결 ${state.bestChain}칸 · 최고 연속 ${state.bestStreak}번 · 미션 ${state.missionsDone}개`;
+  }
   if (navigator.share) {
     try { await navigator.share({ title: '잇셈', text, url }); return; }
     catch (err) { if (err && err.name === 'AbortError') return; }
   }
   try {
     await navigator.clipboard.writeText(`${text}\n${url}`);
-    toast('결과를 복사했어요');
+    toast(clean ? '도전장 링크를 복사했어요' : '결과를 복사했어요');
   } catch {
     toast('이 기기에서는 공유할 수 없어요');
   }
+}
+
+// ---------- shop ----------
+
+const shopItemEls = {};
+for (const kind of Core.ITEM_KINDS) {
+  const el = itemRow(kind);
+  el.addEventListener('click', () => {
+    sfx.unlock();
+    if (!Meta.buyItem(wallet, kind)) {
+      sfx.bad();
+      toast(`구슬이 ${fmt(Meta.PRICES[kind] - wallet.beads)}개 모자라요`);
+      return;
+    }
+    sfx.buy();
+    saveWallet();
+    paintShop();
+    replay(el.querySelector('.item-ic'), 'bump');
+  });
+  $('#shop-items').appendChild(el);
+  shopItemEls[kind] = el;
+}
+
+let confirmTheme = null; // a tile theme costs a lot, so it takes two taps
+let confirmThemeTimer = 0;
+
+function pickTheme(t) {
+  if (wallet.theme === t.id) return;
+  if (wallet.themes.includes(t.id)) {
+    Meta.setTheme(wallet, t.id);
+    sfx.swap();
+  } else if (wallet.beads < t.price) {
+    sfx.bad();
+    toast(`구슬이 ${fmt(t.price - wallet.beads)}개 모자라요`);
+    return;
+  } else if (confirmTheme !== t.id) {
+    confirmTheme = t.id;
+    clearTimeout(confirmThemeTimer);
+    confirmThemeTimer = setTimeout(() => { confirmTheme = null; paintShop(); }, 3000);
+    sfx.tap();
+    paintShop();
+    return;
+  } else {
+    Meta.buyTheme(wallet, t.id);
+    Meta.setTheme(wallet, t.id);
+    sfx.buy();
+    toast(`${t.name} 타일 색으로 바꿨어요`);
+  }
+  confirmTheme = null;
+  saveWallet();
+  applySettings();
+  paintShop();
+}
+
+function paintShop() {
+  paintBeads();
+  for (const kind of Core.ITEM_KINDS) {
+    const el = shopItemEls[kind];
+    el.querySelector('.item-text span').textContent = `${Meta.ITEMS[kind].desc} · ${wallet.inv[kind]}개 있어요`;
+    const act = el.querySelector('.item-act');
+    act.innerHTML = beadHtml(Meta.PRICES[kind]);
+    act.classList.toggle('poor', wallet.beads < Meta.PRICES[kind]);
+  }
+  const mode = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  const box = $('#shop-themes');
+  box.innerHTML = '';
+  for (const t of Meta.THEMES) {
+    const owned = wallet.themes.includes(t.id);
+    const using = wallet.theme === t.id;
+    const el = document.createElement('button');
+    el.className = 'item-row';
+    const chips = THEME_RAMPS[t.id][mode].ramp.map((c) => `<i style="background:${c}"></i>`).join('');
+    el.innerHTML = `<span class="swatches">${chips}</span><span class="item-text"><b></b><span></span></span><span class="item-act"></span>`;
+    el.querySelector('b').textContent = t.name;
+    el.querySelector('.item-text span').textContent = using ? '지금 쓰는 색이에요' : owned ? '가지고 있어요' : '숫자 타일 색이 바뀌어요';
+    const act = el.querySelector('.item-act');
+    if (using) { act.textContent = '쓰는 중'; act.classList.add('plain'); }
+    else if (owned) { act.textContent = '쓰기'; act.classList.add('go'); }
+    else if (confirmTheme === t.id) { act.textContent = '한 번 더 눌러 사기'; act.classList.add('go'); }
+    else { act.innerHTML = beadHtml(t.price); act.classList.toggle('poor', wallet.beads < t.price); }
+    el.addEventListener('click', () => { sfx.unlock(); pickTheme(t); });
+    box.appendChild(el);
+  }
+  const ad = $('#shop-ad');
+  const left = Meta.adLeft(wallet, Core.todayKey());
+  ad.hidden = !Ads.ready;
+  ad.classList.toggle('poor', left <= 0);
+  ad.textContent = left > 0 ? `광고 보고 구슬 ${Meta.AD.beads}개 받기 · 오늘 ${left}번 남음` : '오늘 광고 보상을 다 받았어요';
+}
+
+// ---------- attendance ----------
+
+function maybeAttend() {
+  if (openSheetEl || wallet.games < 1) return; // the first visit goes straight to the game
+  const a = Meta.attendance(wallet, Core.todayKey(), yesterdayKey());
+  if (!a.due) return;
+  const track = $('#attend-track');
+  track.innerHTML = '';
+  Meta.ATTEND.forEach((r, i) => {
+    const el = document.createElement('div');
+    el.className = `attend-day${i + 1 < a.day ? ' got' : i + 1 === a.day ? ' today' : ''}`;
+    el.innerHTML = `<span>${i + 1}일</span><i class="bead"></i><b>${r.beads}</b><em>${r.item ? Meta.ITEMS[r.item].name : ''}</em>`;
+    track.appendChild(el);
+  });
+  $('#attend-sub').textContent = a.day > 1 ? `${a.day}일째 이어서 왔어요. 하루도 빠지지 않으면 보상이 커져요.` : '하루도 빠지지 않으면 보상이 점점 커져요.';
+  openSheet('#sheet-attend');
+}
+
+// ---------- challenges ----------
+
+// A challenge arrives as ?c=... on the address. It is read once and then taken off the address bar.
+function readChallenge() {
+  const m = /[?&]c=([^&#]*)/.exec(location.search);
+  if (!m) return null;
+  try { history.replaceState(null, '', location.pathname); } catch { /* not allowed here */ }
+  const d = Meta.decodeDuel(m[1]);
+  return d ? { ...d, code: Meta.encodeDuel(d) } : null;
+}
+
+function offerDuel(d) {
+  duel = d;
+  $('#duel-title').textContent = `${d.name || '친구'}의 ${fmt(d.score)}점`;
+  openSheet('#sheet-duel');
 }
 
 // ---------- buttons ----------
@@ -735,6 +1174,7 @@ function tap(sel, fn) {
 }
 
 function openMenu(inGame) {
+  if (armed) arm(false);
   $('#menu-title').textContent = inGame ? '일시정지' : '설정';
   $('#menu-actions').hidden = !inGame;
   $('#menu-close').hidden = inGame;
@@ -751,10 +1191,31 @@ function resetConfirm() {
 }
 
 tap('#btn-play', () => {
+  const save = loadSave('stage');
+  if (save) { state = save; enterGame(); } else startGame('stage', wallet.stage);
+});
+tap('#btn-endless', () => {
   const save = loadSave('classic');
   if (save) { state = save; enterGame(); } else startGame('classic');
 });
-tap('#btn-new', () => startGame('classic'));
+tap('#btn-stages', () => {
+  const grid = $('#stage-grid');
+  grid.innerHTML = '';
+  for (let n = 1; n <= wallet.stage; n++) {
+    const el = document.createElement('button');
+    const got = wallet.stars[n - 1] || 0;
+    el.className = `stage-cell${n === wallet.stage ? ' now' : ''}`;
+    el.innerHTML = `${n}<span class="dots">${[1, 2, 3].map((k) => `<i${k <= got ? ' class="on"' : ''}></i>`).join('')}</span>`;
+    el.setAttribute('aria-label', `스테이지 ${n}, 별 ${got}개`);
+    el.addEventListener('click', () => { sfx.unlock(); sfx.tap(); startGame('stage', n); });
+    grid.appendChild(el);
+  }
+  $('#stages-stars').textContent = String(Meta.starTotal(wallet));
+  openSheet('#sheet-stages');
+  const sheet = $('#sheet-stages');
+  sheet.scrollTop = sheet.scrollHeight; // the newest stage is at the bottom
+});
+tap('#stages-close', closeSheet);
 tap('#btn-daily', () => {
   const save = loadSave('daily');
   if (save) { state = save; enterGame(); } else startGame('daily');
@@ -762,7 +1223,83 @@ tap('#btn-daily', () => {
 tap('#btn-how', () => openSheet('#sheet-how'));
 tap('#home-settings', () => openMenu(false));
 tap('#btn-pause', () => { if (!locked || (state && state.over)) openMenu(true); });
-tap('#btn-help', () => openSheet('#sheet-how'));
+tap('#menu-how', () => openSheet('#sheet-how'));
+tap('#btn-shop', () => { confirmTheme = null; paintShop(); openSheet('#sheet-shop'); });
+tap('#shop-close', closeSheet);
+tap('#shop-ad', async () => {
+  const today = Core.todayKey();
+  if (Meta.adLeft(wallet, today) <= 0) { toast('내일 다시 받을 수 있어요'); return; }
+  if (!(await Ads.rewarded('beads'))) return;
+  const got = Meta.claimAd(wallet, today);
+  saveWallet();
+  paintShop();
+  sfx.coin(4);
+  toast(`구슬 ${got}개를 받았어요`);
+});
+tap('#items-close', closeSheet);
+tap('#aim', () => arm(false));
+tap('#cont-buy', () => {
+  if (!Core.canContinue(state)) return;
+  if (!Meta.spend(wallet, Meta.PRICES.cont)) {
+    sfx.bad();
+    toast(`구슬이 ${fmt(Meta.PRICES.cont - wallet.beads)}개 모자라요`);
+    return;
+  }
+  saveWallet();
+  resume();
+});
+tap('#cont-ad', async () => {
+  if (!Core.canContinue(state)) return;
+  if (await Ads.rewarded('continue')) resume();
+});
+tap('#cont-no', () => { if (Core.canContinue(state)) { closeSheet(); finish(); } });
+tap('#over-double', async () => {
+  if (doubled || lastEarn <= 0) return;
+  if (!(await Ads.rewarded('double'))) return;
+  if (doubled) return;
+  doubled = true;
+  wallet.beads += lastEarn;
+  saveWallet();
+  $('#over-beads').textContent = `+${fmt(lastEarn * 2)}`;
+  $('#over-double').hidden = true;
+  sfx.coin(6);
+  replay($('#over-beads').parentElement, 'bump');
+});
+tap('#attend-claim', () => {
+  const got = Meta.claimAttendance(wallet, Core.todayKey(), yesterdayKey());
+  closeSheet();
+  if (!got) return;
+  saveWallet();
+  paintBeads(true);
+  sfx.coin(5);
+  const item = got.reward.item ? ` · ${Meta.ITEMS[got.reward.item].name} 아이템 1개` : '';
+  toast(`구슬 ${got.reward.beads}개${item}를 받았어요`, 2600);
+});
+tap('#duel-go', () => {
+  if (!duel) { closeSheet(); return; }
+  const save = loadSave('duel');
+  if (save && save.seed === duel.seed && save.rival.score === duel.score) { state = save; enterGame(); } else startGame('duel');
+});
+tap('#duel-no', closeSheet);
+$('#btn-items').addEventListener('click', () => {
+  sfx.unlock();
+  if (!state || state.over || locked) return;
+  sfx.tap();
+  if (!Core.itemsAllowed(state)) { toast('오늘의 퍼즐과 도전은 아이템 없이 겨뤄요', 2400); return; }
+  if (armed) { arm(false); return; }
+  paintItems();
+  paintBeads();
+  openSheet('#sheet-items');
+});
+
+const nameEl = $('#set-name');
+nameEl.value = settings.name;
+nameEl.addEventListener('change', () => {
+  settings.name = Meta.cleanName(nameEl.value);
+  nameEl.value = settings.name;
+  store.set(K.settings, settings);
+});
+nameEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameEl.blur(); });
 tap('#how-close', closeSheet);
 tap('#menu-close', closeSheet);
 tap('#menu-resume', closeSheet);
@@ -776,11 +1313,14 @@ tap('#menu-restart', () => {
     return;
   }
   resetConfirm();
-  startGame(state.mode);
+  startGame(state.mode, state.stage || 0);
 });
-tap('#over-again', () => startGame(state.mode));
+tap('#over-again', () => {
+  if (state.mode === 'stage') startGame('stage', state.won ? state.stage + 1 : state.stage);
+  else startGame(state.mode);
+});
 tap('#over-home', goHome);
-tap('#over-share', share);
+tap('#over-share', () => { if (state.mode === 'stage') startGame('stage', state.stage); else share(); });
 tap('#set-sound', () => { settings.sound = !settings.sound; saveSettings(); sfx.tap(); });
 tap('#set-haptic', () => { settings.haptic = !settings.haptic; saveSettings(); sfx.vibrate(20); });
 for (const b of $('#set-theme').children) {
@@ -789,10 +1329,10 @@ for (const b of $('#set-theme').children) {
 $('#btn-swap').addEventListener('click', () => { sfx.unlock(); swap(); });
 
 $('#scrim').addEventListener('click', () => {
-  if (openSheetEl && openSheetEl.id !== 'sheet-over') closeSheet();
+  if (openSheetEl && !STICKY.has(openSheetEl.id)) closeSheet();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && openSheetEl && openSheetEl.id !== 'sheet-over') closeSheet();
+  if (e.key === 'Escape' && openSheetEl && !STICKY.has(openSheetEl.id)) closeSheet();
 });
 
 // ---------- boot ----------
@@ -810,6 +1350,9 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) persi
 applySettings();
 refreshHome();
 runDemo();
+
+const incoming = readChallenge();
+if (incoming) offerDuel(incoming); else maybeAttend();
 
 // When this page is hosted as a Claude artifact, a republish reloads it: hand the game in progress across.
 const hot = window.claude && window.claude.hot;

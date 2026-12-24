@@ -103,6 +103,21 @@ export class Sfx {
     this._tone(587.3, { dur: 0.2, gain: 0.12, when: 0.07 });
   }
   land() { this._tone(110, { dur: 0.09, gain: 0.07, type: 'triangle', overtone: 0 }); }
+  // beads arriving: a quick run of bright ticks
+  coin(n = 3) {
+    for (let i = 0; i < Math.min(6, n); i++) this._tone(1318.5 * Math.pow(2, (i % 3) / 12), { dur: 0.12, gain: 0.09, when: i * 0.06 });
+  }
+  buy() {
+    this._tone(659.3, { dur: 0.14, gain: 0.12 });
+    this._tone(987.8, { dur: 0.26, gain: 0.12, when: 0.08 });
+  }
+  hammer() {
+    this._tone(98, { dur: 0.16, gain: 0.2, type: 'triangle', overtone: 0 });
+    this._tone(1568, { dur: 0.1, gain: 0.07, when: 0.02 });
+  }
+  win() {
+    [0, 4, 7, 12, 16].forEach((s, i) => this._tone(392 * Math.pow(2, s / 12), { dur: 0.4, gain: 0.13, when: 0.5 + i * 0.08 }));
+  }
 
   vibrate(pattern) {
     if (!this.haptics || !navigator.vibrate) return;
