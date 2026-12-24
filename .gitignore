@@ -1,0 +1,14 @@
+# This folder holds several games. Only 잇셈 (the files at the root) belongs to this repository,
+# so everything is ignored unless it is listed here. Other games live in their own subfolders.
+/*
+!/.gitignore
+!/.nojekyll
+!/index.html
+!/manifest.webmanifest
+!/sw.js
+!/css/
+!/js/
+!/icons/
+!/docs/
+!/tests/
+!/tools/

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>잇셈 — 숫자 잇기 퍼즐</title>
+<meta name="claude:search" content="잇셈은 한 손으로 하는 숫자 잇기 퍼즐 게임입니다. 6×7 판에서 이웃한 숫자 타일을 손가락으로 끌어 이어 합이 목표 수와 같아지면 지워지고, 길게 이을수록 점수가 커지고 턴을 돌려받습니다. 클래식 모드와 날짜마다 같은 판이 나오는 오늘의 퍼즐이 있으며, 종이색 바탕에 민트에서 남색으로 진해지는 타일과 산호색 선을 쓴 미니멀한 화면입니다. 캐주얼 퍼즐, 숫자 합 맞추기, 링크 퍼즐, number link sum puzzle game.">
+<meta name="description" content="숫자를 이어 목표 합을 맞추는 미니멀 퍼즐">
+<meta name="theme-color" content="#F4F1EA" id="meta-theme">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="잇셈">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- 홈 -->
+  <section id="home" class="screen is-active">
+    <div class="home-top">
+      <button class="icon-btn" id="home-settings" aria-label="설정">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2.2" /><circle cx="8" cy="17" r="2.2" /></svg>
+      </button>
+    </div>
+
+    <div class="home-main">
+      <svg class="mark" viewBox="0 0 132 132" aria-hidden="true">
+        <rect class="mt m1" x="8" y="88" width="36" height="36" rx="10" />
+        <rect class="mt m2" x="48" y="48" width="36" height="36" rx="10" />
+        <rect class="mt m3" x="88" y="8" width="36" height="36" rx="10" />
+        <path class="mline" d="M26 106 L66 66 L106 26" />
+        <circle class="mdot" cx="26" cy="106" r="11" />
+        <circle class="mdot" cx="66" cy="66" r="11" />
+        <circle class="mdot" cx="106" cy="26" r="11" />
+        <text class="mnum" x="26" y="111">3</text>
+        <text class="mnum" x="66" y="71">4</text>
+        <text class="mnum" x="106" y="31">5</text>
+      </svg>
+      <h1 class="logo">잇셈</h1>
+      <p class="tagline">숫자를 이어 합을 맞추는 퍼즐</p>
+    </div>
+
+    <div class="home-actions">
+      <button class="btn primary" id="btn-play">플레이</button>
+      <button class="btn quiet" id="btn-new" hidden>새 게임으로 시작</button>
+      <button class="btn card" id="btn-daily">
+        <span class="card-text">
+          <span class="card-title">오늘의 퍼즐</span>
+          <span class="card-sub" id="daily-sub">모두가 같은 판으로 겨루는 하루 한 판</span>
+        </span>
+        <span class="card-badge" id="daily-badge">도전</span>
+      </button>
+      <div class="home-foot">
+        <div class="best"><span>최고 점수</span><b id="home-best">0</b></div>
+        <button class="link-btn" id="btn-how">게임 방법</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 게임 -->
+  <section id="game" class="screen">
+    <header class="topbar">
+      <button class="icon-btn" id="btn-pause" aria-label="일시정지">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6v12M15 6v12" /></svg>
+      </button>
+      <div class="mode" id="mode-label">클래식</div>
+      <button class="icon-btn" id="btn-help" aria-label="게임 방법">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.2 9.2a2.9 2.9 0 1 1 4.3 2.5c-.9.5-1.5 1.1-1.5 2.1" /><circle class="fill" cx="12" cy="17.4" r="0.6" /></svg>
+      </button>
+    </header>
+
+    <div class="hud">
+      <div class="stat">
+        <span class="stat-label">점수</span>
+        <span class="stat-value" id="score">0</span>
+      </div>
+      <div class="target-wrap">
+        <div class="target" id="target" data-state="idle">
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="ring-bg" cx="50" cy="50" r="44" />
+            <circle class="ring-fg" id="ring" cx="50" cy="50" r="44" />
+          </svg>
+          <span class="target-label">목표</span>
+          <span class="target-num" id="target-num">12</span>
+        </div>
+        <div class="next">다음 <b id="next-num">14</b></div>
+      </div>
+      <div class="stat right">
+        <span class="stat-label">남은 턴</span>
+        <span class="stat-value" id="moves">12</span>
+        <span class="delta" id="moves-delta"></span>
+      </div>
+    </div>
+
+    <div class="board-wrap" id="board-wrap">
+      <canvas id="board"></canvas>
+      <div class="chip" id="chip" data-state="progress"></div>
+    </div>
+
+    <footer class="foot">
+      <div class="level" id="level">
+        <span id="level-label">레벨 1</span>
+        <div class="pips" id="pips"></div>
+      </div>
+      <div class="coach" id="coach" hidden></div>
+    </footer>
+  </section>
+
+  <div class="scrim" id="scrim"></div>
+
+  <!-- 메뉴 · 설정 -->
+  <div class="sheet" id="sheet-menu" role="dialog" aria-modal="true" aria-labelledby="menu-title">
+    <div class="grab"></div>
+    <h2 id="menu-title">일시정지</h2>
+    <div class="sheet-actions" id="menu-actions">
+      <button class="btn primary" id="menu-resume">계속하기</button>
+      <div class="row">
+        <button class="btn soft" id="menu-restart">다시 시작</button>
+        <button class="btn soft" id="menu-home">홈으로</button>
+      </div>
+    </div>
+    <div class="settings">
+      <div class="set-row">
+        <span>소리</span>
+        <button class="switch" id="set-sound" role="switch" aria-checked="true" aria-label="소리"><i></i></button>
+      </div>
+      <div class="set-row">
+        <span>진동</span>
+        <button class="switch" id="set-haptic" role="switch" aria-checked="true" aria-label="진동"><i></i></button>
+      </div>
+      <div class="set-row">
+        <span>화면 색</span>
+        <div class="seg" id="set-theme" role="radiogroup" aria-label="화면 색">
+          <button data-v="auto" role="radio">자동</button>
+          <button data-v="light" role="radio">밝게</button>
+          <button data-v="dark" role="radio">어둡게</button>
+        </div>
+      </div>
+    </div>
+    <button class="btn quiet" id="menu-close">닫기</button>
+  </div>
+
+  <!-- 결과 -->
+  <div class="sheet" id="sheet-over" role="dialog" aria-modal="true" aria-labelledby="over-title">
+    <div class="grab"></div>
+    <p class="over-kicker" id="over-kicker">클래식</p>
+    <h2 id="over-title">게임 끝</h2>
+    <div class="over-score">
+      <b id="over-score">0</b>
+      <span class="badge" id="over-badge" hidden>최고 기록</span>
+    </div>
+    <p class="over-best" id="over-best">최고 점수 0</p>
+    <div class="over-stats">
+      <div><b id="over-clears">0</b><span>지운 횟수</span></div>
+      <div><b id="over-chain">0</b><span>가장 긴 연결</span></div>
+      <div><b id="over-level">1</b><span>레벨</span></div>
+    </div>
+    <div class="sheet-actions">
+      <button class="btn primary" id="over-again">다시 하기</button>
+      <div class="row">
+        <button class="btn soft" id="over-share">결과 공유</button>
+        <button class="btn soft" id="over-home">홈으로</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 방법 -->
+  <div class="sheet tall" id="sheet-how" role="dialog" aria-modal="true" aria-labelledby="how-title">
+    <div class="grab"></div>
+    <h2 id="how-title">게임 방법</h2>
+    <ol class="how">
+      <li><b>잇기</b><span>이웃한 숫자를 손가락으로 끌어 이으세요. 가로, 세로, 대각선 모두 됩니다.</span></li>
+      <li><b>맞추기</b><span>합이 목표와 같아지면 선이 주황색으로 바뀝니다. 그때 손을 떼면 지워집니다.</span></li>
+      <li><b>턴</b><span>한 번 지울 때마다 1턴이 줄어듭니다. 0이 되면 끝납니다.</span></li>
+      <li><b>길게 잇기</b><span>5칸은 +1턴, 6칸은 +2턴, 7칸 이상은 +3턴을 돌려받습니다. 점수도 길수록 훨씬 커집니다.</span></li>
+      <li><b>별 타일</b><span>6칸 이상 이으면 생깁니다. 0으로 세고, 함께 지우면 점수가 2배입니다.</span></li>
+      <li><b>돌 타일</b><span>이을 수 없습니다. 바로 옆 타일을 지우면 깨집니다.</span></li>
+    </ol>
+    <button class="btn primary" id="how-close">알겠어요</button>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
