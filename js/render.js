@@ -1,55 +1,82 @@
 // render.js — draws the board on a canvas and runs every animation.
 import { COLS, ROWS, WILD, STONE } from './core.js';
 
+const FACE = 0.86;   // tile face size, as a fraction of a cell
+const DEPTH = 0.08;  // thickness of the tile's lower edge; a selected tile sinks into it
+const MARGIN = 8;    // px of tray showing around the tiles
+const PAD = 2;       // px of breathing room inside each cached tile image
+
+const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif';
+const FONT_NUM = `ui-rounded, "SF Pro Rounded", ${FONT}`;
+
+// amt < 0 darkens toward black, amt > 0 lightens toward white
+function shade(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  const to = amt < 0 ? 0 : 255;
+  const k = Math.abs(amt);
+  const ch = (v) => Math.round(v + (to - v) * k);
+  return `rgb(${ch((n >> 16) & 255)},${ch((n >> 8) & 255)},${ch(n & 255)})`;
+}
+
+function palette(p) {
+  p.lip = p.ramp.map((c) => shade(c, p.lipShade));
+  return p;
+}
+
 export const PALETTES = {
-  light: {
-    ramp: ['#E3F0EA', '#BFE0D3', '#8ECDBF', '#56AFB3', '#3B7FA3', '#2B4A80'],
-    rampText: ['#16323A', '#16323A', '#12303A', '#0E2A33', '#FFFFFF', '#FFFFFF'],
+  light: palette({
+    name: 'light',
+    ramp: ['#DCF3E6', '#A9E4D1', '#77CCDD', '#5E9FE8', '#6C73E0', '#4B3FA8'],
+    rampText: ['#14403A', '#0F3F3B', '#0B3442', '#FFFFFF', '#FFFFFF', '#FFFFFF'],
+    lipShade: -0.2,
+    gloss: 0.3,
+    tray: 'rgba(255,255,255,0.66)',
     slot: 'rgba(29,36,51,0.05)',
-    shadow: 'rgba(29,36,51,0.10)',
     ink: '#1D2433',
     inkText: '#FFFFFF',
     accent: '#FF6A47',
     accentText: '#FFFFFF',
     over: '#B9B4AA',
     overText: '#FFFFFF',
-    wildFill: '#FFE6DD',
-    wildMark: '#FF6A47',
-    stoneFill: '#D5D0C5',
-    stoneMark: '#BBB5A8',
+    wild: ['#FFA07A', '#FF6A47'],
+    wildLip: '#D9502F',
+    wildMark: '#FFFFFF',
+    stone: '#D2CDC2',
+    stoneLip: '#B3AD9F',
+    stoneMark: '#A9A294',
     float: '#1D2433',
-  },
-  dark: {
-    ramp: ['#25343B', '#2B4F52', '#2F7370', '#3F9C93', '#7CCFC0', '#D6F3EA'],
-    rampText: ['#DCE8E8', '#E3EFEE', '#F1F8F7', '#FFFFFF', '#0E2A2C', '#0E2A2C'],
+    confetti: ['#FF6A47', '#5E9FE8', '#77CCDD', '#6C73E0', '#FFC24D'],
+  }),
+  dark: palette({
+    name: 'dark',
+    ramp: ['#21403B', '#1F5F58', '#1F7F92', '#3F7FD8', '#7C84F2', '#BBAEFF'],
+    rampText: ['#D8EFE9', '#E6F7F3', '#FFFFFF', '#FFFFFF', '#10122E', '#16123A'],
+    lipShade: -0.34,
+    gloss: 0.12,
+    tray: 'rgba(255,255,255,0.035)',
     slot: 'rgba(255,255,255,0.04)',
-    shadow: 'rgba(0,0,0,0.35)',
     ink: '#F1F3F6',
     inkText: '#12161D',
     accent: '#FF7D5C',
     accentText: '#1A0F0B',
     over: '#4A5160',
     overText: '#C9CED8',
-    wildFill: '#40261F',
-    wildMark: '#FF7D5C',
-    stoneFill: '#1B2029',
-    stoneMark: '#2E3542',
+    wild: ['#FF9A76', '#F2603F'],
+    wildLip: '#B8442A',
+    wildMark: '#FFFFFF',
+    stone: '#272D39',
+    stoneLip: '#171B24',
+    stoneMark: '#3D4556',
     float: '#F1F3F6',
-  },
+    confetti: ['#FF7D5C', '#7C84F2', '#3F7FD8', '#BBAEFF', '#FFC24D'],
+  }),
 };
-
-const FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif';
 
 export const EASE = {
   outCubic: (t) => 1 - Math.pow(1 - t, 3),
+  inQuad: (t) => t * t,
   inBack: (t) => 2.70158 * t * t * t - 1.70158 * t * t,
   outBack: (t) => 1 + 2.70158 * Math.pow(t - 1, 3) + 1.70158 * Math.pow(t - 1, 2),
-  // accelerate like a falling object, then a small bounce on landing
-  fall: (t) => {
-    if (t < 0.7) { const u = t / 0.7; return u * u; }
-    const u = (t - 0.7) / 0.3;
-    return 1 - 0.045 * Math.sin(u * Math.PI);
-  },
 };
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -75,6 +102,8 @@ function star(ctx, cx, cy, R) {
   ctx.closePath();
 }
 
+const keyOf = (tile) => (tile.k === STONE ? 's' : tile.k === WILD ? 'w' : `n${tile.v}`);
+
 export class Renderer {
   constructor(canvas, chip) {
     this.canvas = canvas;
@@ -85,6 +114,7 @@ export class Renderer {
     this.tweens = [];
     this.particles = [];
     this.floaters = [];
+    this.rings = [];
     this.path = [];
     this.pathState = 'idle';
     this.selIds = new Set();
@@ -94,6 +124,8 @@ export class Renderer {
     this.hintGhost = false;
     this.hintT0 = 0;
     this.w = 0; this.h = 0; this.cell = 0; this.ox = 0; this.oy = 0; this.dpr = 1;
+    this.atlas = null;
+    this.atlasKey = '';
     this.running = false;
     this.last = 0;
     this._frame = this._frame.bind(this);
@@ -112,7 +144,7 @@ export class Renderer {
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
     this.w = w; this.h = h;
-    this.cell = Math.floor(Math.min(w / COLS, h / ROWS));
+    this.cell = Math.max(8, Math.floor(Math.min((w - MARGIN * 2) / COLS, (h - MARGIN * 2) / ROWS)));
     this.ox = Math.round((w - this.cell * COLS) / 2);
     this.oy = Math.round((h - this.cell * ROWS) / 2);
     this._placeChip();
@@ -121,6 +153,13 @@ export class Renderer {
 
   center(r, c) {
     return { x: this.ox + (c + 0.5) * this.cell, y: this.oy + (r + 0.5) * this.cell };
+  }
+
+  // where a selected tile's face sits once it has sunk
+  node(r, c) {
+    const p = this.center(r, c);
+    p.y += this.cell * DEPTH * 0.3;
+    return p;
   }
 
   // Returns the cell under a point, or null in the gaps between tiles so diagonal drags stay clean.
@@ -135,10 +174,87 @@ export class Renderer {
     return [r, c];
   }
 
+  // ---------- cached tile images ----------
+  // Every kind of tile is painted once into a small canvas, then stamped each frame.
+
+  _atlas() {
+    const key = `${this.cell}|${this.dpr}|${this.palette.name}`;
+    if (this.atlasKey === key && this.atlas) return this.atlas;
+    const P = this.palette;
+    const S = this.cell * FACE;
+    const D = this.cell * DEPTH;
+    const rad = S * 0.27;
+    const W = Math.ceil((S + PAD * 2) * this.dpr);
+    const H = Math.ceil((S + D + PAD * 2) * this.dpr);
+    const make = (paint) => {
+      const c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const g = c.getContext('2d');
+      g.scale(this.dpr, this.dpr);
+      g.translate(PAD, PAD);
+      paint(g);
+      return c;
+    };
+    const lip = (color) => make((g) => {
+      g.fillStyle = color;
+      roundRect(g, 0, D, S, S, rad);
+      g.fill();
+    });
+    const face = (fill, mark) => make((g) => {
+      if (Array.isArray(fill)) {
+        const grad = g.createLinearGradient(0, 0, S, S);
+        grad.addColorStop(0, fill[0]);
+        grad.addColorStop(1, fill[1]);
+        g.fillStyle = grad;
+      } else g.fillStyle = fill;
+      roundRect(g, 0, 0, S, S, rad);
+      g.fill();
+      const gloss = g.createLinearGradient(0, 0, 0, S * 0.62);
+      gloss.addColorStop(0, `rgba(255,255,255,${P.gloss})`);
+      gloss.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gloss;
+      roundRect(g, 0, 0, S, S, rad);
+      g.fill();
+      if (mark) mark(g);
+    });
+    const digit = (v, color) => (g) => {
+      g.fillStyle = color;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = `800 ${Math.round(S * 0.5)}px ${FONT_NUM}`;
+      g.fillText(String(v), S / 2, S / 2 + S * 0.035);
+    };
+    const a = { lip: {}, face: {}, blank: {} };
+    P.ramp.forEach((color, i) => {
+      const k = `n${i + 1}`;
+      a.lip[k] = lip(P.lip[i]);
+      a.face[k] = face(color, digit(i + 1, P.rampText[i]));
+      a.blank[k] = face(color, null);
+    });
+    a.lip.w = lip(P.wildLip);
+    a.face.w = face(P.wild, (g) => { g.fillStyle = P.wildMark; star(g, S / 2, S / 2, S * 0.27); g.fill(); });
+    a.blank.w = face(P.wild, null);
+    a.lip.s = lip(P.stoneLip);
+    a.face.s = face(P.stone, (g) => {
+      g.strokeStyle = P.stoneMark;
+      g.lineWidth = Math.max(1.5, S * 0.07);
+      g.lineCap = 'round';
+      const d = S * 0.15;
+      g.beginPath();
+      g.moveTo(S / 2 - d, S / 2 - d); g.lineTo(S / 2 + d, S / 2 + d);
+      g.moveTo(S / 2 + d, S / 2 - d); g.lineTo(S / 2 - d, S / 2 + d);
+      g.stroke();
+    });
+    a.blank.s = a.face.s;
+    this.atlas = a;
+    this.atlasKey = key;
+    return a;
+  }
+
   // ---------- sprites ----------
 
   _add(tile, x, y, s = 1, a = 1) {
-    const sp = { id: tile.id, tile, x, y, s, a, sel: 0 };
+    const sp = { id: tile.id, tile, x, y, s, a, sel: 0, sq: 0 };
     this.sprites.set(tile.id, sp);
     return sp;
   }
@@ -148,6 +264,7 @@ export class Renderer {
     this.tweens.length = 0;
     this.particles.length = 0;
     this.floaters.length = 0;
+    this.rings.length = 0;
     this.setPath([], 'idle', 0);
     this.setHint(null);
     for (let r = 0; r < ROWS; r++) {
@@ -155,7 +272,7 @@ export class Renderer {
         const t = board[r][c];
         if (!t) continue;
         const sp = this._add(t, c, r, intro ? 0 : 1, intro ? 0 : 1);
-        if (intro) this.tween(sp, { s: 1, a: 1 }, 320, { ease: EASE.outBack, delay: 40 + (r + c) * 22 });
+        if (intro) this.tween(sp, { s: 1, a: 1 }, 340, { ease: EASE.outBack, delay: 40 + (r + c) * 24 });
       }
     }
     this.kick();
@@ -175,7 +292,7 @@ export class Renderer {
           sp = this._add(t, c, r, 0, 0);
           jobs.push(this.tween(sp, { s: 1, a: 1 }, 300, { ease: EASE.outBack, delay: 120 }));
         } else if (sp.x !== c || sp.y !== r) {
-          jobs.push(this.tween(sp, { x: c, y: r }, 420, { ease: EASE.outCubic }));
+          jobs.push(this.tween(sp, { x: c, y: r }, 440, { ease: EASE.outCubic }));
         }
       }
     }
@@ -186,16 +303,36 @@ export class Renderer {
     return Promise.all(jobs);
   }
 
+  // Tiles sink away one after another: the end of a game.
+  drain() {
+    const jobs = [];
+    for (const sp of this.sprites.values()) {
+      jobs.push(this.tween(sp, { s: 0.72, a: 0.3 }, 420, { ease: EASE.outCubic, delay: (sp.x + (ROWS - sp.y)) * 26 }));
+    }
+    return Promise.all(jobs);
+  }
+
+  _spriteAt(r, c) {
+    for (const sp of this.sprites.values()) if (sp.x === c && sp.y === r) return sp;
+    return null;
+  }
+
   // ---------- selection, hint ----------
 
   setPath(path, state, sum) {
+    const grew = path.length > this.path.length;
     this.path = path.map((p) => p.slice());
     this.pathState = path.length ? state : 'idle';
     this.selIds = new Set();
     for (const [r, c] of this.path) {
-      for (const sp of this.sprites.values()) {
-        if (sp.x === c && sp.y === r) { this.selIds.add(sp.id); break; }
-      }
+      const sp = this._spriteAt(r, c);
+      if (sp) this.selIds.add(sp.id);
+    }
+    if (grew && this.cell) {
+      const [r, c] = this.path[this.path.length - 1];
+      const p = this.node(r, c);
+      const P = this.palette;
+      this.ring(p.x, p.y, this.cell * 0.3, this.cell * 0.62, state === 'exact' ? P.accent : state === 'over' ? P.over : P.ink, 260, this.cell * 0.07);
     }
     if (this.chip) {
       if (this.path.length) {
@@ -230,9 +367,8 @@ export class Renderer {
     this.hintIds = new Set();
     if (this.hint) {
       for (const [r, c] of this.hint) {
-        for (const sp of this.sprites.values()) {
-          if (sp.x === c && sp.y === r) { this.hintIds.add(sp.id); break; }
-        }
+        const sp = this._spriteAt(r, c);
+        if (sp) this.hintIds.add(sp.id);
       }
     }
     this.kick();
@@ -254,35 +390,58 @@ export class Renderer {
     });
   }
 
+  ring(x, y, r0, r1, color, dur = 420, width = 3) {
+    this.rings.push({ x, y, r0, r1, color, t0: performance.now(), dur, width });
+    this.kick();
+  }
+
   burst(x, y, color, n = 7) {
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
-      const v = this.cell * (1.6 + Math.random() * 3.2);
+      const v = this.cell * (1.6 + Math.random() * 3.4);
       this.particles.push({
         x, y,
         vx: Math.cos(a) * v,
         vy: Math.sin(a) * v - this.cell * 1.2,
         size: this.cell * (0.045 + Math.random() * 0.05),
-        life: 0, max: 0.38 + Math.random() * 0.22, color,
+        life: 0, max: 0.38 + Math.random() * 0.24, color, rect: false, rot: 0, spin: 0,
       });
     }
   }
 
-  float(text, x, y, color) {
-    this.floaters.push({ text, x, y, t0: performance.now(), dur: 900, color });
+  confetti(x, y, n) {
+    const colors = this.palette.confetti;
+    for (let i = 0; i < n; i++) {
+      const a = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.5;
+      const v = this.cell * (4 + Math.random() * 7);
+      this.particles.push({
+        x, y,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v,
+        size: this.cell * (0.07 + Math.random() * 0.06),
+        life: 0, max: 0.8 + Math.random() * 0.6,
+        color: colors[i % colors.length], rect: true,
+        rot: Math.random() * Math.PI, spin: (Math.random() - 0.5) * 18,
+      });
+    }
+  }
+
+  float(text, x, y, color, big = false) {
+    this.floaters.push({ text, x, y, t0: performance.now(), dur: big ? 1100 : 900, color, big });
     this.kick();
   }
 
   _colorOf(tile) {
     const P = this.palette;
     if (tile.k === STONE) return P.stoneMark;
-    if (tile.k === WILD) return P.wildMark;
-    return P.ramp[tile.v - 1];
+    if (tile.k === WILD) return P.wild[1];
+    return tile.v >= 5 ? P.ramp[3] : P.ramp[Math.max(1, tile.v - 1)];
   }
 
-  // Plays one move: chain pops, stones crumble, tiles fall, new tiles drop in.
+  // Plays one move: the chain pops, stones crumble, tiles fall and squash, new tiles drop in.
   async playResult(res) {
     const P = this.palette;
+    const cell = this.cell;
     const pops = [];
     res.removed.forEach((it, i) => {
       const sp = this.sprites.get(it.tile.id);
@@ -290,8 +449,9 @@ export class Renderer {
       const delay = i * 28;
       setTimeout(() => {
         const p = this.center(sp.y, sp.x);
-        this.burst(p.x, p.y, it.tile.v >= 5 ? P.ramp[3] : this._colorOf(it.tile));
-      }, delay + 60);
+        this.burst(p.x, p.y, this._colorOf(it.tile));
+        this.ring(p.x, p.y, cell * 0.25, cell * 0.7, this._colorOf(it.tile), 320, cell * 0.06);
+      }, delay + 70);
       pops.push(this.tween(sp, { s: 0, a: 0 }, 190, { ease: EASE.inBack, delay }).then(() => this.sprites.delete(sp.id)));
     });
     const tail = (res.removed.length - 1) * 28;
@@ -300,29 +460,48 @@ export class Renderer {
       if (!sp) continue;
       setTimeout(() => {
         const p = this.center(sp.y, sp.x);
-        this.burst(p.x, p.y, P.stoneMark, 9);
+        this.burst(p.x, p.y, P.stoneMark, 10);
       }, tail + 60);
       pops.push(this.tween(sp, { s: 0, a: 0 }, 200, { ease: EASE.inBack, delay: tail }).then(() => this.sprites.delete(sp.id)));
     }
+
     const lastCell = res.path[res.path.length - 1];
     const lp = this.center(lastCell[0], lastCell[1]);
-    this.float(`+${res.gained}`, lp.x, lp.y - this.cell * 0.2, res.hasWild ? P.accent : P.float);
+    const strong = res.len >= 5;
+    const label = res.mult > 1 ? `+${res.gained}  ×${res.mult}` : `+${res.gained}`;
+    this.float(label, lp.x, lp.y - cell * 0.2, res.hasWild || res.mult > 1 ? P.accent : P.float, strong);
+    if (strong) {
+      setTimeout(() => {
+        this.ring(lp.x, lp.y, cell * 0.4, cell * (1.3 + 0.3 * res.len), P.accent, 620, cell * 0.09);
+      }, tail + 40);
+    }
+    if (res.len >= 6) {
+      let cx = 0, cy = 0;
+      for (const [r, c] of res.path) { const p = this.center(r, c); cx += p.x; cy += p.y; }
+      setTimeout(() => this.confetti(cx / res.len, cy / res.len, 14 + res.len * 3), tail + 40);
+    }
     await Promise.all(pops);
 
     if (res.wild) {
       const sp = this._add(res.wild.tile, res.wild.c, res.wild.r, 0, 1);
-      this.tween(sp, { s: 1 }, 260, { ease: EASE.outBack });
+      this.tween(sp, { s: 1 }, 280, { ease: EASE.outBack });
     }
 
+    const land = (sp, dist) => {
+      sp.sq = Math.min(0.17, 0.07 + 0.03 * dist);
+      this.tween(sp, { sq: 0 }, 300, { ease: EASE.outBack });
+    };
     const drops = [];
     for (const f of res.falls) {
       const sp = this.sprites.get(f.id);
       if (!sp) continue;
-      drops.push(this.tween(sp, { y: f.toR }, 170 + 50 * (f.toR - f.fromR), { ease: EASE.fall }));
+      const dist = f.toR - f.fromR;
+      drops.push(this.tween(sp, { y: f.toR }, 130 + 42 * dist, { ease: EASE.inQuad }).then(() => land(sp, dist)));
     }
     for (const s of res.spawns) {
       const sp = this._add(s.tile, s.c, s.fromR, 1, 1);
-      drops.push(this.tween(sp, { y: s.toR }, 170 + 50 * (s.toR - s.fromR), { ease: EASE.fall, delay: 30 }));
+      const dist = s.toR - s.fromR;
+      drops.push(this.tween(sp, { y: s.toR }, 130 + 42 * dist, { ease: EASE.inQuad, delay: 30 }).then(() => land(sp, dist)));
     }
     await Promise.all(drops);
   }
@@ -335,7 +514,7 @@ export class Renderer {
   }
 
   _frame(now) {
-    const dt = Math.min(0.05, (now - this.last) / 1000);
+    const dt = Math.min(0.05, Math.max(0, (now - this.last) / 1000));
     this.last = now;
 
     for (let i = this.tweens.length - 1; i >= 0; i--) {
@@ -359,7 +538,7 @@ export class Renderer {
     for (const sp of this.sprites.values()) {
       const goal = this.selIds.has(sp.id) ? 1 : 0;
       if (sp.sel !== goal) {
-        sp.sel += (goal - sp.sel) * Math.min(1, dt * 20);
+        sp.sel += (goal - sp.sel) * Math.min(1, dt * 22);
         if (Math.abs(goal - sp.sel) < 0.01) sp.sel = goal; else settling = true;
       }
     }
@@ -368,18 +547,22 @@ export class Renderer {
       const p = this.particles[i];
       p.life += dt;
       if (p.life >= p.max) { this.particles.splice(i, 1); continue; }
-      p.vy += this.cell * 9 * dt;
+      p.vy += this.cell * (p.rect ? 16 : 9) * dt;
+      if (p.rect) { p.vx *= 1 - 1.6 * dt; p.rot += p.spin * dt; }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
     }
     for (let i = this.floaters.length - 1; i >= 0; i--) {
       if (now - this.floaters[i].t0 >= this.floaters[i].dur) this.floaters.splice(i, 1);
     }
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      if (now - this.rings[i].t0 >= this.rings[i].dur) this.rings.splice(i, 1);
+    }
 
     // A drawing error must never stop the loop: a frozen board would lock the whole game.
     try { this.draw(now); } catch (err) { console.error(err); }
 
-    const busy = this.tweens.length || this.particles.length || this.floaters.length ||
+    const busy = this.tweens.length || this.particles.length || this.floaters.length || this.rings.length ||
       this.path.length || this.hint || settling;
     if (busy) requestAnimationFrame(this._frame);
     else this.running = false;
@@ -393,106 +576,120 @@ export class Renderer {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     if (!cell) return;
+    const A = this._atlas();
 
+    // tray and empty slots
+    ctx.fillStyle = P.tray;
+    roundRect(ctx, ox - MARGIN, oy - MARGIN, cell * COLS + MARGIN * 2, cell * ROWS + MARGIN * 2, cell * 0.36);
+    ctx.fill();
     ctx.fillStyle = P.slot;
-    const pad = cell * 0.06;
+    const inset = cell * (1 - FACE) / 2;
     for (let r = 0; r < ROWS; r++) {
       for (let c = 0; c < COLS; c++) {
-        roundRect(ctx, ox + c * cell + pad, oy + r * cell + pad, cell - pad * 2, cell - pad * 2, cell * 0.24);
+        roundRect(ctx, ox + c * cell + inset, oy + r * cell + inset, cell - inset * 2, cell - inset * 2, cell * 0.23);
         ctx.fill();
       }
     }
 
     ctx.save();
-    ctx.beginPath();
-    ctx.rect(ox - 2, oy - 2, cell * COLS + 4, cell * ROWS + 4);
+    roundRect(ctx, ox - MARGIN, oy - MARGIN, cell * COLS + MARGIN * 2, cell * ROWS + MARGIN * 2, cell * 0.36);
     ctx.clip();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const pulse = this.hint ? Math.sin((now - this.hintT0) / 240) : 0;
-    for (const sp of this.sprites.values()) this._tile(sp, P, pulse);
+    const pulse = this.hint ? Math.sin(Math.max(0, now - this.hintT0) / 240) : 0;
+    for (const sp of this.sprites.values()) this._tile(sp, P, A, pulse);
 
     if (this.hint && !this.path.length) this._hint(P, now, pulse);
     if (this.path.length) this._chain(P);
     ctx.restore();
 
+    for (const g of this.rings) {
+      const k = Math.min(1, Math.max(0, (now - g.t0) / g.dur));
+      ctx.globalAlpha = (1 - k) * 0.7;
+      ctx.strokeStyle = g.color;
+      ctx.lineWidth = g.width * (1 - k * 0.6);
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, g.r0 + (g.r1 - g.r0) * EASE.outCubic(k), 0, Math.PI * 2);
+      ctx.stroke();
+    }
     for (const p of this.particles) {
       ctx.globalAlpha = Math.max(0, 1 - p.life / p.max);
       ctx.fillStyle = p.color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-      ctx.fill();
+      if (p.rect) {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillRect(-p.size / 2, -p.size * 0.3, p.size, p.size * 0.6);
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const f of this.floaters) {
-      const k = Math.min(1, (now - f.t0) / f.dur);
-      ctx.globalAlpha = k < 0.6 ? 1 : 1 - (k - 0.6) / 0.4;
+      const k = Math.min(1, Math.max(0, (now - f.t0) / f.dur));
+      const pop = k < 0.18 ? EASE.outBack(k / 0.18) : 1;
+      ctx.globalAlpha = k < 0.65 ? 1 : 1 - (k - 0.65) / 0.35;
+      ctx.font = `800 ${Math.round(cell * (f.big ? 0.46 : 0.36) * pop)}px ${FONT_NUM}`;
+      const half = ctx.measureText(f.text).width / 2 + cell * 0.12; // keep the whole label on the board
+      const x = Math.min(w - half, Math.max(half, f.x));
+      const y = Math.max(cell * 0.35, f.y - EASE.outCubic(k) * cell * 0.95);
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = cell * 0.1;
+      ctx.strokeStyle = P.name === 'dark' ? 'rgba(15,19,26,0.85)' : 'rgba(255,255,255,0.9)';
+      ctx.strokeText(f.text, x, y);
       ctx.fillStyle = f.color;
-      ctx.font = `800 ${Math.round(cell * 0.36)}px ${FONT}`;
-      const y = Math.max(cell * 0.3, f.y - EASE.outCubic(k) * cell * 0.9);
-      ctx.fillText(f.text, Math.min(w - cell * 0.7, Math.max(cell * 0.7, f.x)), y);
+      ctx.fillText(f.text, x, y);
     }
     ctx.globalAlpha = 1;
   }
 
-  _tile(sp, P, pulse) {
+  _tile(sp, P, A, pulse) {
     const { ctx, cell, ox, oy } = this;
-    const t = sp.tile;
-    let k = sp.s * (1 + 0.05 * sp.sel);
     const hinted = this.hintIds.has(sp.id) && !this.path.length;
-    if (hinted) k *= 1 + 0.035 * pulse;
-    const size = cell * 0.88 * k;
-    if (size < 1 || sp.a <= 0.01) return;
+    const k = sp.s * (hinted ? 1 + 0.035 * pulse : 1);
+    if (k < 0.02 || sp.a <= 0.01) return;
+    const S = cell * FACE;
+    const D = cell * DEPTH;
+    const kx = k * (1 + sp.sq);
+    const ky = k * (1 - sp.sq);
     const cx = ox + (sp.x + 0.5) * cell;
     const cy = oy + (sp.y + 0.5) * cell;
-    const x = cx - size / 2;
-    const y = cy - size / 2;
-    const rad = size * 0.27;
+    const bottom = cy + ((S + D) / 2) * k; // the base stays planted while the tile squashes
+    const w = (S + PAD * 2) * kx;
+    const h = (S + D + PAD * 2) * ky;
+    const x = cx - w / 2;
+    const y = bottom + PAD * ky - h;
+    const press = D * ky * 0.8 * sp.sel;
+    const key = keyOf(sp.tile);
 
     ctx.globalAlpha = sp.a;
-    ctx.fillStyle = P.shadow;
-    roundRect(ctx, x, y + cell * 0.035, size, size, rad);
-    ctx.fill();
-
-    ctx.fillStyle = t.k === STONE ? P.stoneFill : t.k === WILD ? P.wildFill : P.ramp[t.v - 1];
-    roundRect(ctx, x, y, size, size, rad);
-    ctx.fill();
-
+    ctx.drawImage(A.lip[key], x, y, w, h);
+    ctx.drawImage(this.selIds.has(sp.id) ? A.blank[key] : A.face[key], x, y + press, w, h);
     if (hinted) {
-      ctx.globalAlpha = sp.a * (0.55 + 0.35 * pulse);
+      ctx.globalAlpha = sp.a * (0.6 + 0.35 * pulse);
       ctx.strokeStyle = P.accent;
-      ctx.lineWidth = Math.max(2, cell * 0.045);
-      roundRect(ctx, x, y, size, size, rad);
+      ctx.lineWidth = Math.max(2, cell * 0.05);
+      roundRect(ctx, cx - (S * kx) / 2, y + PAD * ky, S * kx, S * ky, S * 0.27 * k);
       ctx.stroke();
-      ctx.globalAlpha = sp.a;
-    }
-
-    if (t.k === STONE) {
-      ctx.strokeStyle = P.stoneMark;
-      ctx.lineWidth = Math.max(1.5, cell * 0.05);
-      ctx.lineCap = 'round';
-      const d = size * 0.15;
-      ctx.beginPath();
-      ctx.moveTo(cx - d, cy - d); ctx.lineTo(cx + d, cy + d);
-      ctx.moveTo(cx + d, cy - d); ctx.lineTo(cx - d, cy + d);
-      ctx.stroke();
-    } else if (!this.selIds.has(sp.id)) {
-      this._face(t, cx, cy, size, t.k === WILD ? P.wildMark : P.rampText[t.v - 1]);
     }
     ctx.globalAlpha = 1;
   }
 
-  _face(tile, cx, cy, size, color) {
-    const { ctx } = this;
+  _glyph(tile, cx, cy, color) {
+    const { ctx, cell } = this;
+    const S = cell * FACE;
     ctx.fillStyle = color;
     if (tile.k === WILD) {
-      star(ctx, cx, cy, size * 0.25);
+      star(ctx, cx, cy, S * 0.25);
       ctx.fill();
     } else {
-      ctx.font = `700 ${Math.round(size * 0.46)}px ${FONT}`;
-      ctx.fillText(String(tile.v), cx, cy + size * 0.03);
+      ctx.font = `800 ${Math.round(S * 0.48)}px ${FONT_NUM}`;
+      ctx.fillText(String(tile.v), cx, cy + S * 0.035);
     }
   }
 
@@ -501,14 +698,24 @@ export class Renderer {
     const st = this.pathState;
     const color = st === 'exact' ? P.accent : st === 'over' ? P.over : P.ink;
     const text = st === 'exact' ? P.accentText : st === 'over' ? P.overText : P.inkText;
-    const pts = this.path.map(([r, c]) => this.center(r, c));
+    const pts = this.path.map(([r, c]) => this.node(r, c));
+    const trace = () => {
+      ctx.beginPath();
+      pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    };
 
     ctx.strokeStyle = color;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    if (st === 'exact') {
+      ctx.globalAlpha = 0.22;
+      ctx.lineWidth = cell * 0.42;
+      trace();
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
     ctx.lineWidth = cell * 0.2;
-    ctx.beginPath();
-    pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    trace();
     ctx.stroke();
 
     if (this.pointer) {
@@ -532,20 +739,15 @@ export class Renderer {
     });
     this.path.forEach(([r, c], i) => {
       const sp = this._spriteAt(r, c);
-      if (sp) this._face(sp.tile, pts[i].x, pts[i].y, cell * 0.88, text);
+      if (sp) this._glyph(sp.tile, pts[i].x, pts[i].y, text);
     });
-  }
-
-  _spriteAt(r, c) {
-    for (const sp of this.sprites.values()) if (sp.x === c && sp.y === r) return sp;
-    return null;
   }
 
   _hint(P, now, pulse) {
     const { ctx, cell } = this;
     const pts = this.hint.map(([r, c]) => this.center(r, c));
     ctx.strokeStyle = P.accent;
-    ctx.globalAlpha = 0.3 + 0.1 * pulse;
+    ctx.globalAlpha = 0.34 + 0.1 * pulse;
     ctx.lineWidth = cell * 0.07;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';

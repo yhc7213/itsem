@@ -1,6 +1,6 @@
 // Service worker: keeps a copy of the game on the device so it opens without a connection.
 // Files are served from the copy first and refreshed in the background, so an update shows up on the next launch.
-const CACHE = 'itsem-v1';
+const CACHE = 'itsem-v2';
 const ASSETS = [
   './',
   'index.html',

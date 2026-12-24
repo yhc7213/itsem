@@ -11,12 +11,15 @@ export const MAX_V = 6;
 
 export const RULES = {
   startMoves: 12,
-  maxMoves: 15,
+  maxMoves: 20,
   clearsPerLevel: 6,
   levelBonus: 1,
   wildAt: 6,
   minLen: 2,
   maxStones: 5,
+  streakLen: 4,   // a chain this long keeps the streak going
+  startSwaps: 2,
+  maxSwaps: 3,
 };
 
 const DIRS = [[-1, 0], [0, 1], [1, 0], [0, -1], [-1, 1], [1, 1], [1, -1], [-1, -1]];
@@ -67,8 +70,41 @@ export function refundFor(len) {
   return len >= 7 ? 3 : len === 6 ? 2 : len === 5 ? 1 : 0;
 }
 
-export function scoreFor(len, hasWild) {
-  return 10 * len * len * (hasWild ? 2 : 1);
+export function scoreFor(len, hasWild, streak = 0) {
+  return Math.round(10 * len * len * (hasWild ? 2 : 1) * streakMult(streak));
+}
+
+// streak = how many chains of streakLen or more in a row, counting the current one
+export function streakMult(streak) {
+  return streak <= 1 ? 1 : 1 + 0.5 * Math.min(4, streak - 1);
+}
+
+// ---------- missions ----------
+// Three are always active. Finishing one pays turns and a new one takes its slot.
+// tier rises by one for every three missions handed out, and goals grow with it.
+const MISSION_DEFS = {
+  long5: { goal: (t) => Math.min(7, 4 + t), reward: 1 },
+  long6: { goal: (t) => Math.min(4, 2 + Math.floor(t / 2)), reward: 1 },
+  long7: { goal: () => 1, reward: 2, minTier: 1 },
+  tiles: { goal: (t) => 40 + 15 * Math.min(4, t), reward: 1 },
+  six: { goal: (t) => 5 + Math.min(5, t), reward: 1 },
+  stone: { goal: (t) => 3 + Math.min(3, t), reward: 1, minLevel: 3 },
+  star: { goal: () => 1, reward: 2, minTier: 1 },
+  streak: { goal: (t) => 5 + Math.min(3, t), reward: 2 },
+  score: { goal: (t) => 2500 + 1500 * Math.min(6, t), reward: 1 },
+};
+export const MISSION_TYPES = Object.keys(MISSION_DEFS);
+
+function newMission(state, rng, exclude) {
+  const tier = Math.floor(state.missionSeq / 3);
+  const pool = MISSION_TYPES.filter((type) => {
+    const d = MISSION_DEFS[type];
+    return !exclude.includes(type) && tier >= (d.minTier || 0) && state.level >= (d.minLevel || 0);
+  });
+  const type = pool[Math.floor(rng() * pool.length)];
+  const d = MISSION_DEFS[type];
+  state.missionSeq += 1;
+  return { type, goal: d.goal(tier), prog: 0, reward: d.reward };
 }
 
 // ---------- helpers ----------
@@ -229,7 +265,7 @@ function ensureSolvable(state, rng) {
 
 export function newGame({ mode = 'classic', seed, dayKey = null }) {
   const state = {
-    v: 1,
+    v: 2,
     mode,
     dayKey,
     seed: seed >>> 0,
@@ -242,6 +278,12 @@ export function newGame({ mode = 'classic', seed, dayKey = null }) {
     level: 1,
     clears: 0,
     bestChain: 0,
+    streak: 0,
+    bestStreak: 0,
+    swaps: RULES.startSwaps,
+    missions: [],
+    missionSeq: 0,
+    missionsDone: 0,
     nextId: 1,
     over: false,
   };
@@ -249,9 +291,40 @@ export function newGame({ mode = 'classic', seed, dayKey = null }) {
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) state.board[r][c] = randomTile(state, rng, false);
   state.target = pickTarget(state, rng, 0);
   state.next = pickTarget(state, rng, state.target);
+  for (let i = 0; i < 3; i++) state.missions.push(newMission(state, rng, state.missions.map((m) => m.type)));
   ensureSolvable(state, rng);
   state.rngState = rng.state();
   return state;
+}
+
+// Brings a game saved by the first version up to date; anything unknown comes back as null.
+export function migrate(state) {
+  if (!state || typeof state !== 'object') return null;
+  if (state.v === 2) return state;
+  if (state.v !== 1) return null;
+  const rng = makeRng(state.rngState);
+  state.v = 2;
+  state.streak = 0;
+  state.bestStreak = 0;
+  state.swaps = RULES.startSwaps;
+  state.missions = [];
+  state.missionSeq = 0;
+  state.missionsDone = 0;
+  for (let i = 0; i < 3; i++) state.missions.push(newMission(state, rng, state.missions.map((m) => m.type)));
+  state.rngState = rng.state();
+  return state;
+}
+
+// Spends one swap to trade the current target with the next one.
+export function swapTarget(state) {
+  if (state.over || state.swaps <= 0) return null;
+  const rng = makeRng(state.rngState);
+  [state.target, state.next] = [state.next, state.target];
+  state.swaps -= 1;
+  const fix = ensureSolvable(state, rng);
+  if (fix && fix.retargeted && state.next === state.target) state.next = pickTarget(state, rng, state.target);
+  state.rngState = rng.state();
+  return { target: state.target, next: state.next, swaps: state.swaps, fix };
 }
 
 export function validatePath(state, path) {
@@ -276,7 +349,10 @@ export function applyPath(state, path) {
   const board = state.board;
   const len = path.length;
   const hasWild = path.some(([r, c]) => board[r][c].k === WILD);
-  const gained = scoreFor(len, hasWild);
+  state.streak = len >= RULES.streakLen ? state.streak + 1 : 0;
+  state.bestStreak = Math.max(state.bestStreak, state.streak);
+  const mult = streakMult(state.streak);
+  const gained = scoreFor(len, hasWild, state.streak);
   const refund = refundFor(len);
   const movesBefore = state.moves;
 
@@ -314,7 +390,7 @@ export function applyPath(state, path) {
   const newLevel = 1 + Math.floor(state.clears / RULES.clearsPerLevel);
   const levelUp = newLevel > state.level;
   state.level = newLevel;
-  state.moves = Math.min(RULES.maxMoves, state.moves - 1 + refund + (levelUp ? RULES.levelBonus : 0));
+  if (levelUp) state.swaps = Math.min(RULES.maxSwaps, state.swaps + 1);
 
   const falls = [];
   const spawns = [];
@@ -340,13 +416,41 @@ export function applyPath(state, path) {
 
   state.target = state.next;
   state.next = pickTarget(state, rng, state.target);
+
+  // missions: count this move, pay out finished ones, refill their slots
+  const sixes = removed.filter((it) => it.tile.k === NUM && it.tile.v === MAX_V).length;
+  const stars = removed.filter((it) => it.tile.k === WILD).length;
+  const completed = [];
+  let reward = 0;
+  state.missions.forEach((m, slot) => {
+    if (m.type === 'long5') m.prog += len >= 5 ? 1 : 0;
+    else if (m.type === 'long6') m.prog += len >= 6 ? 1 : 0;
+    else if (m.type === 'long7') m.prog += len >= 7 ? 1 : 0;
+    else if (m.type === 'tiles') m.prog += len;
+    else if (m.type === 'six') m.prog += sixes;
+    else if (m.type === 'stone') m.prog += broken.length;
+    else if (m.type === 'star') m.prog += stars;
+    else if (m.type === 'streak') m.prog = len >= RULES.streakLen ? m.prog + 1 : 0;
+    else if (m.type === 'score') m.prog += gained;
+    if (m.prog >= m.goal) completed.push({ slot, mission: { ...m, prog: m.goal } });
+  });
+  for (const c of completed) {
+    reward += c.mission.reward;
+    state.missionsDone += 1;
+    c.next = newMission(state, rng, state.missions.map((m) => m.type));
+    state.missions[c.slot] = c.next;
+  }
+
+  const bonus = levelUp ? RULES.levelBonus : 0;
+  state.moves = Math.min(RULES.maxMoves, state.moves - 1 + refund + bonus + reward);
   state.over = state.moves <= 0;
   const fix = state.over ? null : ensureSolvable(state, rng);
   if (fix && fix.retargeted && state.next === state.target) state.next = pickTarget(state, rng, state.target);
   state.rngState = rng.state();
 
   return {
-    path, len, hasWild, gained, refund, movesBefore,
+    path, len, hasWild, gained, refund, bonus, reward, movesBefore,
+    mult, streak: state.streak, swaps: state.swaps, completed,
     moves: state.moves, score: state.score,
     removed, broken, wild, falls, spawns,
     levelUp, level: state.level, target: state.target, next: state.next,

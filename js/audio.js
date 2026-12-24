@@ -85,6 +85,24 @@ export class Sfx {
     [7, 5, 3, 0].forEach((s, i) => this._tone(this._note(s), { dur: 0.5, gain: 0.16, when: i * 0.16 }));
   }
   tap() { this._tone(520, { dur: 0.07, gain: 0.08, overtone: 0 }); }
+  // a long chain: a bright rising flourish on top of the normal clear
+  praise(len) {
+    const n = Math.min(len, 8);
+    for (let i = 0; i < 4; i++) this._tone(this._note(n + i * 2), { dur: 0.36, gain: 0.1, when: 0.22 + i * 0.06 });
+  }
+  streak(n) {
+    const base = this._note(Math.min(n + 4, 12));
+    this._tone(base, { dur: 0.16, gain: 0.1, when: 0.12, type: 'triangle' });
+    this._tone(base * 1.5, { dur: 0.3, gain: 0.1, when: 0.2, type: 'triangle' });
+  }
+  mission() {
+    [0, 4, 7, 12].forEach((s, i) => this._tone(523.25 * Math.pow(2, s / 12), { dur: 0.34, gain: 0.13, when: 0.45 + i * 0.075 }));
+  }
+  swap() {
+    this._tone(392, { dur: 0.12, gain: 0.12 });
+    this._tone(587.3, { dur: 0.2, gain: 0.12, when: 0.07 });
+  }
+  land() { this._tone(110, { dur: 0.09, gain: 0.07, type: 'triangle', overtone: 0 }); }
 
   vibrate(pattern) {
     if (!this.haptics || !navigator.vibrate) return;

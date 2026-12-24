@@ -25,12 +25,51 @@ const K = {
 };
 
 const RING = 276.46;
+const TUT_DONE = 3;
 const fmt = (n) => Number(n).toLocaleString('ko-KR');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Ranks follow the best classic score.
+const RANKS = [
+  { name: '실마리', at: 0 },
+  { name: '매듭', at: 5000 },
+  { name: '다리', at: 12000 },
+  { name: '별자리', at: 20000 },
+  { name: '은하', at: 32000 },
+  { name: '우주', at: 50000 },
+];
+
+function rankOf(best) {
+  let i = 0;
+  while (i + 1 < RANKS.length && best >= RANKS[i + 1].at) i += 1;
+  const next = RANKS[i + 1];
+  return {
+    i,
+    name: RANKS[i].name,
+    frac: next ? (best - RANKS[i].at) / (next.at - RANKS[i].at) : 1,
+    text: next ? `${next.name}까지 ${fmt(next.at - best)}점` : '가장 높은 등급이에요',
+  };
+}
+
+const MISSION_TEXT = {
+  long5: { short: '5칸 이상', full: (g) => `5칸 이상 잇기 ${g}번` },
+  long6: { short: '6칸 이상', full: (g) => `6칸 이상 잇기 ${g}번` },
+  long7: { short: '7칸 이상', full: (g) => `7칸 이상 잇기 ${g}번` },
+  tiles: { short: '타일', full: (g) => `타일 ${g}개 지우기` },
+  six: { short: '숫자 6', full: (g) => `숫자 6을 ${g}개 지우기` },
+  stone: { short: '돌 깨기', full: (g) => `돌 ${g}개 깨기` },
+  star: { short: '별 쓰기', full: (g) => `별 타일 ${g}개 쓰기` },
+  streak: { short: '연달아', full: (g) => `4칸 이상을 ${g}번 연달아 잇기` },
+  score: { short: '점수', full: (g) => `${fmt(g)}점 얻기` },
+};
+
+const PRAISE = { 5: '좋아요!', 6: '멋져요!', 7: '대단해요!' };
 
 const settings = Object.assign({ sound: true, haptic: true, theme: 'auto' }, store.get(K.settings, {}));
 const sfx = new Sfx();
 const canvas = $('#board');
 const renderer = new Renderer(canvas, $('#chip'));
+const demo = new Renderer($('#demo-board'), null); // the board that plays by itself on the home screen
 
 let state = null;
 let path = [];
@@ -43,6 +82,7 @@ let shownScore = 0;
 let scoreAnim = 0;
 let toastTimer = 0;
 let openSheetEl = null;
+let demoRun = 0;
 
 // ---------- settings ----------
 
@@ -55,7 +95,9 @@ function applySettings() {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   $('#meta-theme').setAttribute('content', dark ? '#0F131A' : '#F4F1EA');
   renderer.palette = PALETTES[dark ? 'dark' : 'light'];
+  demo.palette = renderer.palette;
   renderer.draw();
+  demo.draw();
   $('#set-sound').setAttribute('aria-checked', String(settings.sound));
   $('#set-haptic').setAttribute('aria-checked', String(settings.haptic));
   for (const b of $('#set-theme').children) b.setAttribute('aria-checked', String(b.dataset.v === settings.theme));
@@ -90,12 +132,12 @@ function closeSheet() {
   $('#scrim').classList.remove('on');
 }
 
-function toast(text) {
+function toast(text, ms = 2000) {
   const el = $('#toast');
   el.textContent = text;
   el.classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('on'), 2000);
+  toastTimer = setTimeout(() => el.classList.remove('on'), ms);
 }
 
 function replay(el, cls) {
@@ -104,25 +146,51 @@ function replay(el, cls) {
   el.classList.add(cls);
 }
 
+function countUp(el, from, to, ms, done) {
+  const t0 = performance.now();
+  const step = (now) => {
+    const k = Math.min(1, Math.max(0, (now - t0) / ms));
+    el.textContent = fmt(Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3))));
+    if (k < 1) requestAnimationFrame(step);
+    else if (done) done();
+  };
+  el.textContent = fmt(from);
+  requestAnimationFrame(step);
+}
+
 // ---------- home ----------
 
 function playable(s) {
-  return !!s && s.v === 1 && !s.over && Array.isArray(s.board) && s.board.length === Core.ROWS &&
+  return !!s && s.v === 2 && !s.over && Array.isArray(s.board) && s.board.length === Core.ROWS &&
     s.board.every((row) => Array.isArray(row) && row.length === Core.COLS && row.every((t) => t && typeof t.id === 'number')) &&
+    Array.isArray(s.missions) && s.missions.length === 3 &&
     (s.mode === 'classic' || (s.mode === 'daily' && s.dayKey === Core.todayKey()));
 }
 
 function loadSave(mode) {
-  const s = store.get(K.save(mode), null);
-  if (!playable(s) || s.mode !== mode) { if (s) store.del(K.save(mode)); return null; }
+  const raw = store.get(K.save(mode), null);
+  let s = null;
+  try { s = Core.migrate(raw); } catch { s = null; } // a game saved by the first version gets the new fields
+  if (!playable(s) || s.mode !== mode) { if (raw) store.del(K.save(mode)); return null; }
   return s;
+}
+
+function paintRank(best, nameEl, nextEl, fillEl) {
+  const r = rankOf(best);
+  nameEl.textContent = r.name;
+  nextEl.textContent = r.text;
+  fillEl.style.width = `${Math.max(4, Math.round(r.frac * 100))}%`;
+  return r;
 }
 
 function refreshHome() {
   const save = loadSave('classic');
   $('#btn-play').textContent = save ? '이어하기' : '플레이';
   $('#btn-new').hidden = !save;
-  $('#home-best').textContent = fmt(store.get(K.best, 0));
+  const best = store.get(K.best, 0);
+  $('#home-best').textContent = fmt(best);
+  const r = paintRank(best, $('#rank-name'), $('#rank-next'), $('#rank-fill'));
+  $('#rank-pill-name').textContent = r.name;
   const today = Core.todayKey();
   const d = new Date();
   const daily = store.get(K.daily, {});
@@ -142,6 +210,40 @@ function refreshHome() {
   }
 }
 
+// The home screen's board keeps solving itself, so the rule is clear before the first tap.
+async function runDemo() {
+  const run = ++demoRun;
+  const alive = () => run === demoRun && $('#home').classList.contains('is-active');
+  const fresh = () => Core.newGame({ mode: 'classic', seed: Math.floor(Math.random() * 4294967296) });
+  let s = fresh();
+  demo.resize();
+  demo.sync(s.board, { intro: true });
+  await sleep(1100);
+  while (alive()) {
+    s.moves = 9; // the demo never runs out of turns
+    const list = Core.searchPaths(s.board, s.target, { mode: 'collect', limit: 30, nodeCap: 20000, rng: Math.random });
+    list.sort((a, b) => b.length - a.length);
+    const p = list.find((x) => x.length <= 6) || list[0];
+    if (!p) { s = fresh(); demo.sync(s.board, { intro: true }); await sleep(1100); continue; }
+    for (let i = 1; i <= p.length && alive(); i++) {
+      const part = p.slice(0, i);
+      demo.setPath(part, i === p.length ? 'exact' : 'progress', Core.pathSum(s.board, part));
+      await sleep(i === p.length ? 520 : 230);
+    }
+    demo.setPath([], 'idle', 0);
+    if (!alive()) break;
+    const res = Core.applyPath(s, p);
+    if (!res) { s = fresh(); demo.sync(s.board, { intro: true }); await sleep(1100); continue; }
+    await demo.playResult(res);
+    if (res.fix) {
+      if (res.fix.rebuilt) demo.sync(s.board, { intro: true });
+      else await demo.reconcile(s.board);
+    }
+    await sleep(800);
+  }
+  demo.setPath([], 'idle', 0);
+}
+
 function goHome() {
   closeSheet();
   cancelHint();
@@ -149,6 +251,7 @@ function goHome() {
   renderer.setPath([], 'idle', 0);
   refreshHome();
   show('home');
+  runDemo();
 }
 
 // ---------- HUD ----------
@@ -160,12 +263,13 @@ function setScore(v, animate) {
   const from = shownScore;
   const t0 = performance.now();
   const step = (now) => {
-    const k = Math.min(1, (now - t0) / 480);
+    const k = Math.min(1, Math.max(0, (now - t0) / 480));
     shownScore = Math.round(from + (v - from) * (1 - Math.pow(1 - k, 3)));
     el.textContent = fmt(shownScore);
     if (k < 1) scoreAnim = requestAnimationFrame(step);
   };
   scoreAnim = requestAnimationFrame(step);
+  replay(el, 'bump');
 }
 
 function setMoves(v, gain = 0) {
@@ -184,7 +288,7 @@ function setTarget(animate) {
   const num = $('#target-num');
   num.textContent = String(state.target);
   $('#next-num').textContent = String(state.next);
-  if (animate) replay(num, 'swap');
+  if (animate) replay(num, 'swap-in');
   setRing(0, 'idle');
 }
 
@@ -195,7 +299,7 @@ function setRing(sum, st) {
 }
 
 function setLevel() {
-  $('#level-label').textContent = `레벨 ${state.level}`;
+  $('#mode-label').textContent = `${state.mode === 'daily' ? '오늘의 퍼즐' : '클래식'} · 레벨 ${state.level}`;
   const pips = $('#pips');
   if (pips.children.length !== Core.RULES.clearsPerLevel) {
     pips.innerHTML = '';
@@ -205,13 +309,81 @@ function setLevel() {
   [...pips.children].forEach((el, i) => el.classList.toggle('on', i < filled));
 }
 
+function setStreak(bump) {
+  const el = $('#streak');
+  const n = state.streak;
+  const mult = Core.streakMult(n);
+  el.classList.toggle('on', n >= 1);
+  el.classList.toggle('hot', mult >= 2);
+  if (n >= 1) el.textContent = mult > 1 ? `연속 ${n} · ×${mult}` : `연속 ${n}`;
+  if (bump && n >= 2) replay(el, 'bump');
+}
+
+function setSwaps() {
+  const dots = $('#swap-charges').children;
+  for (let i = 0; i < dots.length; i++) dots[i].classList.toggle('on', i < state.swaps);
+  $('#btn-swap').classList.toggle('empty', state.swaps <= 0);
+}
+
+// ---------- missions ----------
+
+const missionEls = [];
+for (let i = 0; i < 3; i++) {
+  const el = document.createElement('button');
+  el.className = 'mission';
+  el.innerHTML = '<span class="m-name"></span><span class="m-count"></span><i class="m-bar"><b></b></i>';
+  el.addEventListener('click', () => {
+    const m = state && state.missions[i];
+    if (!m) return;
+    sfx.unlock();
+    sfx.tap();
+    toast(`${MISSION_TEXT[m.type].full(m.goal)} · 보상 +${m.reward}턴`, 2600);
+  });
+  $('#missions').appendChild(el);
+  missionEls.push(el);
+}
+
+function paintMission(el, m, done) {
+  el.querySelector('.m-name').textContent = MISSION_TEXT[m.type].short;
+  el.querySelector('.m-count').textContent = done ? `+${m.reward}턴`
+    : m.type === 'score' ? `${Math.floor((100 * m.prog) / m.goal)}%` : `${m.prog}/${m.goal}`;
+  el.querySelector('.m-bar b').style.width = `${Math.min(100, Math.round((100 * m.prog) / m.goal))}%`;
+  el.setAttribute('aria-label', `${MISSION_TEXT[m.type].full(m.goal)}, 보상 ${m.reward}턴`);
+}
+
+// A finished mission flashes with its reward, then the next one slides into its slot.
+function setMissions(completed = []) {
+  const done = new Map(completed.map((c) => [c.slot, c]));
+  state.missions.forEach((m, i) => {
+    const el = missionEls[i];
+    const c = done.get(i);
+    el.classList.remove('done', 'fresh');
+    if (!c) { paintMission(el, m, false); return; }
+    paintMission(el, c.mission, true);
+    replay(el, 'done');
+    setTimeout(() => {
+      if (!state || state.missions[i] !== c.next) return;
+      el.classList.remove('done');
+      paintMission(el, c.next, false);
+      replay(el, 'fresh');
+    }, 1200);
+  });
+}
+
 function refreshHud() {
-  const d = state.dayKey ? state.dayKey.split('-') : null;
-  $('#mode-label').textContent = state.mode === 'daily' ? `오늘의 퍼즐 · ${Number(d[1])}월 ${Number(d[2])}일` : '클래식';
   setScore(state.score, false);
   setMoves(state.moves);
   setTarget(false);
   setLevel();
+  setStreak(false);
+  setSwaps();
+  setMissions();
+}
+
+function banner(main, sub) {
+  $('#banner-main').textContent = main;
+  $('#banner-sub').textContent = sub;
+  replay($('#banner'), 'show');
 }
 
 // ---------- hints and first-game coaching ----------
@@ -232,21 +404,26 @@ function cancelHint() {
 
 function coach(html) {
   const el = $('#coach');
-  $('#level').hidden = !!html;
+  $('#missions').hidden = !!html;
   el.hidden = !html;
   if (html) el.innerHTML = html;
 }
+
+const COACH = [
+  '숫자를 이어 합이 <b>목표</b>와 같아지면 손을 떼세요',
+  '<b>5칸 이상</b> 이으면 턴을 돌려받아요',
+  '<b>4칸 이상</b>을 연달아 이으면 점수가 배로 늘어요',
+];
 
 // Called whenever the board is waiting for the player.
 function idle() {
   cancelHint();
   if (!state || state.over) return;
+  coach(COACH[tutStep] || '');
   if (tutStep === 0) {
-    coach('숫자를 이어 합이 <b>목표</b>와 같아지면 손을 떼세요');
     renderer.setHint(findHint(true), true);
     return;
   }
-  coach(tutStep === 1 ? '<b>5칸 이상</b> 이으면 턴을 돌려받아요' : '');
   hintTimer = setTimeout(() => {
     if (!locked && !path.length && state && !state.over) renderer.setHint(findHint(false), false);
   }, 10000);
@@ -260,6 +437,7 @@ function persist() {
 
 function enterGame() {
   closeSheet();
+  demoRun += 1;
   show('game');
   locked = false;
   path = [];
@@ -326,7 +504,7 @@ function visit(cell) {
   if (!Core.adjacent(last, cell) || !Core.linkable(tile)) return;
   path.push(cell);
   sfx.tick(path.length - 1);
-  sfx.vibrate(8);
+  sfx.vibrate(8 + Math.min(8, path.length));
   showSelection(before);
 }
 
@@ -395,38 +573,79 @@ canvas.addEventListener('pointerup', (e) => release(e, true));
 canvas.addEventListener('pointercancel', (e) => release(e, false));
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+async function settle(fix) {
+  sfx.shuffle();
+  toast('이을 길이 없어서 판을 섞었어요');
+  if (fix.rebuilt) renderer.sync(state.board, { intro: true });
+  else await renderer.reconcile(state.board);
+  setTarget(false);
+}
+
 async function play(chain) {
   locked = true;
   const res = Core.applyPath(state, chain);
   if (!res) { locked = false; idle(); return; }
   persist();
 
+  // the longer the chain, the bigger the response
   sfx.clear(res.len);
-  sfx.vibrate(res.len >= 5 ? [20, 40, 30] : 20);
+  if (res.len >= 5) sfx.praise(res.len);
+  if (res.streak >= 2) sfx.streak(res.streak);
+  if (res.completed.length) sfx.mission();
+  sfx.vibrate(res.len >= 6 ? [25, 35, 25, 35, 60] : res.len === 5 ? [20, 40, 30] : res.len === 4 ? [14, 30, 22] : 18);
+  if (res.len >= 5) {
+    const parts = [`${res.len}칸`];
+    if (res.refund) parts.push(`+${res.refund}턴`);
+    if (res.mult > 1) parts.push(`×${res.mult}`);
+    banner(PRAISE[res.len] || '완벽해요!', parts.join(' · '));
+    replay($('#board-wrap'), 'thump');
+  }
+
   setScore(res.score, true);
-  const gain = res.refund + (res.levelUp ? Core.RULES.levelBonus : 0);
-  setMoves(res.moves, gain);
+  setMoves(res.moves, res.refund + res.bonus + res.reward);
   if (res.refund > 0) sfx.refund();
   setTarget(true);
   setLevel();
-  if (tutStep < 2) { tutStep += 1; store.set(K.tut, tutStep); }
+  setStreak(true);
+  setSwaps();
+  setMissions(res.completed);
+  if (tutStep < TUT_DONE) { tutStep += 1; store.set(K.tut, tutStep); }
   coach('');
 
   await renderer.playResult(res);
+  sfx.land();
 
   if (res.levelUp) {
     sfx.level();
-    toast(`레벨 ${res.level} · 턴 +${Core.RULES.levelBonus}`);
+    toast(`레벨 ${res.level} · 턴 +${res.bonus} · 바꾸기 +1`);
   }
   if (res.over) { finish(); return; }
-  if (res.fix) {
-    sfx.shuffle();
-    toast('이을 길이 없어서 판을 섞었어요');
-    if (res.fix.rebuilt) renderer.sync(state.board, { intro: true });
-    else await renderer.reconcile(state.board);
-    setTarget(false);
-  }
+  if (res.fix) await settle(res.fix);
   locked = false;
+  idle();
+}
+
+async function swap() {
+  if (locked || !state || state.over || activePointer !== null) return;
+  if (state.swaps <= 0) {
+    sfx.bad();
+    toast('바꾸기를 다 썼어요 · 레벨이 오르면 채워져요', 2400);
+    return;
+  }
+  const res = Core.swapTarget(state);
+  if (!res) return;
+  persist();
+  cancelHint();
+  sfx.swap();
+  sfx.vibrate(16);
+  replay($('#btn-swap'), 'flip');
+  setTarget(true);
+  setSwaps();
+  if (res.fix) {
+    locked = true;
+    await settle(res.fix);
+    locked = false;
+  }
   idle();
 }
 
@@ -440,6 +659,8 @@ function finish() {
 
   let best;
   let isBest;
+  let before = null;
+  let after = null;
   if (state.mode === 'daily') {
     const daily = store.get(K.daily, {});
     const prev = daily[state.dayKey];
@@ -456,20 +677,44 @@ function finish() {
     isBest = state.score > prev;
     best = Math.max(prev, state.score);
     store.set(K.best, best);
+    before = rankOf(prev);
+    after = rankOf(best);
     $('#over-kicker').textContent = '클래식';
     $('#over-best').textContent = `최고 점수 ${fmt(best)}점`;
   }
-  $('#over-score').textContent = fmt(state.score);
   $('#over-badge').hidden = !isBest;
   $('#over-clears').textContent = String(state.clears);
   $('#over-chain').textContent = `${state.bestChain}칸`;
-  $('#over-level').textContent = String(state.level);
-  setTimeout(() => openSheet('#sheet-over'), 650);
+  $('#over-streak').textContent = `${state.bestStreak}번`;
+  $('#over-missions').textContent = `${state.missionsDone}개`;
+  $('#over-score').textContent = '0';
+
+  // the rank bar starts where it stood before this game and grows once the sheet is up
+  const rankBox = $('#over-rank');
+  rankBox.hidden = !after;
+  if (after) {
+    const up = after.i > before.i;
+    $('#over-rank-name').textContent = after.name;
+    $('#over-rank-next').textContent = after.text;
+    $('#over-rank-up').hidden = !up;
+    $('#over-rank-fill').style.width = up ? '0%' : `${Math.max(4, Math.round(before.frac * 100))}%`;
+  }
+
+  const final = state.score;
+  renderer.drain();
+  setTimeout(() => {
+    openSheet('#sheet-over');
+    countUp($('#over-score'), 0, final, 900);
+    if (after) {
+      setTimeout(() => { $('#over-rank-fill').style.width = `${Math.max(4, Math.round(after.frac * 100))}%`; }, 350);
+      if (after.i > before.i) setTimeout(() => { sfx.level(); sfx.vibrate([30, 40, 60]); }, 500);
+    }
+  }, 800);
 }
 
 async function share() {
   const title = state.mode === 'daily' ? `잇셈 오늘의 퍼즐 ${state.dayKey}` : '잇셈';
-  const text = `${title}\n${fmt(state.score)}점 · 가장 긴 연결 ${state.bestChain}칸 · 레벨 ${state.level}`;
+  const text = `${title}\n${fmt(state.score)}점 · 가장 긴 연결 ${state.bestChain}칸 · 최고 연속 ${state.bestStreak}번 · 미션 ${state.missionsDone}개`;
   const url = location.href.split('#')[0];
   if (navigator.share) {
     try { await navigator.share({ title: '잇셈', text, url }); return; }
@@ -541,6 +786,7 @@ tap('#set-haptic', () => { settings.haptic = !settings.haptic; saveSettings(); s
 for (const b of $('#set-theme').children) {
   b.addEventListener('click', () => { settings.theme = b.dataset.v; saveSettings(); });
 }
+$('#btn-swap').addEventListener('click', () => { sfx.unlock(); swap(); });
 
 $('#scrim').addEventListener('click', () => {
   if (openSheetEl && openSheetEl.id !== 'sheet-over') closeSheet();
@@ -551,13 +797,19 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- boot ----------
 
-window.addEventListener('resize', () => renderer.resize());
-window.addEventListener('orientationchange', () => setTimeout(() => renderer.resize(), 150));
+function resizeAll() {
+  renderer.resize();
+  demo.resize();
+}
+
+window.addEventListener('resize', resizeAll);
+window.addEventListener('orientationchange', () => setTimeout(resizeAll, 150));
 if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener('change', applySettings);
 document.addEventListener('visibilitychange', () => { if (document.hidden) persist(); });
 
 applySettings();
 refreshHome();
+runDemo();
 
 // When this page is hosted as a Claude artifact, a republish reloads it: hand the game in progress across.
 const hot = window.claude && window.claude.hot;
@@ -566,7 +818,9 @@ if (hot && typeof hot.snapshot === 'function') {
 }
 if (hot && typeof hot.ready === 'function') {
   hot.ready((data) => {
-    if (data && playable(data.game)) { state = data.game; enterGame(); }
+    let game = null;
+    try { game = Core.migrate(data && data.game); } catch { game = null; }
+    if (playable(game)) { state = game; enterGame(); }
   });
 }
 
