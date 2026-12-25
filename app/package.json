@@ -1,0 +1,21 @@
+{
+  "name": "itsem-app",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "The store app of 잇셈: the web game wrapped with Capacitor, with AdMob for ads.",
+  "scripts": {
+    "build": "node build.mjs",
+    "sync": "node build.mjs && cap sync android",
+    "test": "node --test tests/provider.test.mjs"
+  },
+  "dependencies": {
+    "@capacitor-community/admob": "9.1.2",
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.1",
+    "esbuild": "0.28.2"
+  }
+}

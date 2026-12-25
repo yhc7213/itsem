@@ -6,7 +6,7 @@
 // - ADSENSE_CLIENT set: Google's H5 Games Ads (the Ad Placement API) is loaded and used.
 // - ?ads=test: a labelled stand-in card instead of ads, to try the reward flows. ?ads=off turns it off.
 //   Once a real network is set, the stand-in only works on a local address.
-// - A store build registers its own network (AdMob) with Ads.use().
+// - The store app (app/) sets window.ItsemNative before the game starts; its network (AdMob) is used instead.
 
 // The publisher id from AdSense, 'ca-pub-' followed by 16 digits.
 export const ADSENSE_CLIENT = '';
@@ -141,6 +141,8 @@ export const Ads = {
   hooks: { before() {}, after() {} }, // the game goes quiet while an ad is up
 
   init({ sound = true } = {}) {
+    const native = typeof window !== 'undefined' && window.ItsemNative;
+    if (native && native.ads) { this.provider = native.ads({ sound }); return; }
     let flag = null;
     try {
       const q = new URLSearchParams(location.search).get('ads');

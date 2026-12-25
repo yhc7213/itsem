@@ -1114,7 +1114,8 @@ function finish() {
 }
 
 async function share() {
-  const base = location.origin + location.pathname;
+  // inside the store app the page has no public address, so links point at the web game
+  const base = (window.ItsemNative && window.ItsemNative.home) || location.origin + location.pathname;
   const clean = !Core.usedAny(state);
   let text;
   let url = base;

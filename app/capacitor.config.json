@@ -1,0 +1,8 @@
+{
+  "appId": "io.github.yhc7213.itsem",
+  "appName": "잇셈",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  }
+}

@@ -5,7 +5,7 @@ compatibility_date = "2025-06-01"
 
 [vars]
 # Pages that may call this server from a browser, separated by commas.
-ORIGINS = "https://yhc7213.github.io"
+ORIGINS = "https://yhc7213.github.io,https://localhost"
 
 [[d1_databases]]
 binding = "DB"
