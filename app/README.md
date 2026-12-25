@@ -25,12 +25,19 @@
 
 필요한 것: Node 24 이상, JDK, Android SDK(플랫폼 API 37). Capacitor 9 문서는 Android Studio 2026.1.4 이상을 요구합니다.
 
+이 PC에는 Android Studio를 설치했고(2026-12-25), 그 안의 Java를 씁니다. 빌드 전에 두 값을 잡아 줍니다.
+
+```
+$env:JAVA_HOME = "C:\Program Files\Android\Android Studio\jbr"
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+```
+
 ```
 npm install
 npm test
 npm run sync
 cd android
-./gradlew assembleDebug
+./gradlew.bat assembleDebug
 ```
 
 만들어진 파일은 `android/app/build/outputs/apk/debug/app-debug.apk`입니다. 게임 파일을 고친 뒤에는 `npm run sync`를 다시 실행합니다.
